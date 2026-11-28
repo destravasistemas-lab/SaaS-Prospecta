@@ -169,10 +169,11 @@ export function PlansEditor({ plans, reload }: { plans: AdminPlan[]; reload: () 
           <div className="flex flex-wrap items-center gap-2">
             <input value={d.name} onChange={(e) => set(d.code, { name: e.target.value })} className={`${input} font-semibold w-44`} />
             <span className="text-[11px] text-ink-5">{d.code}</span>
-            <select value={d.audience ?? 'company'} onChange={(e) => set(d.code, { audience: e.target.value as 'company' | 'sub_account' })}
+            <select value={d.audience ?? 'company'} onChange={(e) => set(d.code, { audience: e.target.value as 'company' | 'sub_account' | 'internal' })}
               className={`${input} !py-1 text-xs`}>
               <option value="company">{t('Plano de empresa', 'Company plan')}</option>
               <option value="sub_account">{t('Plano de subconta (agência)', 'Sub-account plan (agency)')}</option>
+              <option value="internal">{t('Teste interno (só super admin vê e assina)', 'Internal test (only super admins see and buy it)')}</option>
             </select>
             <span className="flex-1" />
             <label className="flex items-center gap-1.5 text-xs text-ink-3"><input type="checkbox" checked={d.highlight} onChange={(e) => set(d.code, { highlight: e.target.checked })} className="accent-violet-500" />{t('Destaque', 'Highlight')}</label>
@@ -305,10 +306,12 @@ interface PaymentItem {
   asaas_payment_id: string
   account_id: string | null
   account_name: string | null
-  kind: 'subscription' | 'ai_pack' | 'other'
+  kind: 'subscription' | 'sub_account' | 'ai_pack' | 'other'
   value: number | null
   net_value: number | null
   billing_type: string | null
+  method: string | null
+  card_refused: boolean
   status: string | null
   due_date: string | null
   paid_on: string | null
@@ -322,7 +325,7 @@ interface PaymentsData {
   items: PaymentItem[]
 }
 
-type PaymentGroup = '' | 'paid' | 'pending' | 'overdue' | 'refunded' | 'canceled'
+type PaymentGroup = '' | 'paid' | 'pending' | 'overdue' | 'card_refused' | 'refunded' | 'canceled'
 
 const PAID = ['RECEIVED', 'CONFIRMED', 'RECEIVED_IN_CASH']
 
@@ -379,10 +382,13 @@ export function PaymentsPanel() {
     subscription: t('Mensalidade', 'Subscription'), ai_pack: t('Pacote de IA', 'AI pack'),
     sub_account: t('Subconta', 'Sub-account'), other: t('Avulsa', 'One-off'),
   }
-  const method: Record<string, string> = { PIX: 'Pix', BOLETO: t('Boleto', 'Bank slip'), CREDIT_CARD: t('Cartão', 'Card') }
+  const method: Record<string, string> = {
+    PIX: 'Pix', PIX_AUTOMATIC: t('Pix Automático', 'Automatic Pix'), BOLETO: t('Boleto', 'Bank slip'), CREDIT_CARD: t('Cartão', 'Card'),
+  }
   const groups: [PaymentGroup, string][] = [
     ['', t('Todas', 'All')], ['paid', t('Pagas', 'Paid')], ['pending', t('Pendentes', 'Pending')],
-    ['overdue', t('Atrasadas', 'Overdue')], ['refunded', t('Estornadas', 'Refunded')], ['canceled', t('Canceladas', 'Canceled')],
+    ['overdue', t('Atrasadas', 'Overdue')], ['card_refused', t('Cartão recusado', 'Card declined')],
+    ['refunded', t('Estornadas', 'Refunded')], ['canceled', t('Canceladas', 'Canceled')],
   ]
 
   return (
@@ -457,8 +463,15 @@ export function PaymentsPanel() {
                     <td className="px-3 py-2 text-ink">{p.account_name || <span className="text-ink-5">{t('sem conta no Prospecta', 'no Prospecta account')}</span>}</td>
                     <td className="px-3 py-2 text-ink-3">{kindLabel[p.kind] ?? p.kind}</td>
                     <td className="px-3 py-2 text-right text-ink font-medium whitespace-nowrap">{p.value != null ? fmt.money(p.value) : '—'}</td>
-                    <td className="px-3 py-2 text-ink-3">{(p.billing_type && method[p.billing_type]) || '—'}</td>
-                    <td className="px-3 py-2"><span className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${tone}`}>{label}</span></td>
+                    <td className="px-3 py-2 text-ink-3 whitespace-nowrap">{(p.method && (method[p.method] ?? p.method)) || '—'}</td>
+                    <td className="px-3 py-2">
+                      <span className="flex flex-wrap gap-1">
+                        <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${tone}`}>{label}</span>
+                        {p.card_refused && !(p.status && PAID.includes(p.status)) && (
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-medium text-red-300 bg-red-500/10">{t('Cartão recusado', 'Card declined')}</span>
+                        )}
+                      </span>
+                    </td>
                     <td className="px-3 py-2 text-right">
                       {p.invoice_url && <a href={p.invoice_url} target="_blank" rel="noreferrer" className="text-violet-300 underline">{t('Fatura', 'Invoice')}</a>}
                     </td>

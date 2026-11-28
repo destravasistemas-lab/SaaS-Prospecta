@@ -3,6 +3,7 @@ import { Check, Copy, Loader2, X } from 'lucide-react'
 import api, { apiError } from '../services/api'
 import { useI18n } from '../i18n'
 import { makeFormat } from '../utils/format'
+import { usePaymentPoll } from '../utils/payment'
 
 interface PackStatus {
   conversations: number
@@ -34,11 +35,7 @@ export default function AIPackDialog({ onClose, onPaid }: { onClose: () => void;
   }, [hadPending, onPaid])
 
   useEffect(() => { load() }, [])
-  useEffect(() => {
-    if (!pack?.pending) return
-    const id = window.setInterval(load, 5000)
-    return () => window.clearInterval(id)
-  }, [pack?.pending?.id, load])
+  usePaymentPoll(load, !!pack?.pending)
 
   async function buy() {
     setBusy(true)

@@ -22,6 +22,7 @@ export interface Billing {
   until: string | null
   days_left: number | null
   plan: string | null
+  payment_method?: 'CREDIT_CARD' | 'PIX' | null
 }
 
 export const MeContext = createContext<Me | null>(null)

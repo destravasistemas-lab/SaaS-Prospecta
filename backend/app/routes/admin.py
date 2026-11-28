@@ -210,7 +210,7 @@ class PlanIn(BaseModel):
     highlight: bool = False
     active: bool = True
     sort: int = 0
-    audience: Literal["company", "sub_account"] = "company"
+    audience: Literal["company", "sub_account", "internal"] = "company"
 
 
 class AdminPlanOut(PlanOut):
@@ -328,8 +328,8 @@ _BRT = timezone(timedelta(hours=-3))  # Brasília, sem horário de verão
 
 @router.get("/payments")
 async def admin_payments(
-    status_group: Literal["paid", "pending", "overdue", "refunded", "canceled"] | None = None,
-    kind: Literal["subscription", "ai_pack", "other"] | None = None,
+    status_group: Literal["paid", "pending", "overdue", "refunded", "canceled", "card_refused"] | None = None,
+    kind: Literal["subscription", "sub_account", "ai_pack", "other"] | None = None,
     account_id: str | None = None,
     limit: int = 100,
     offset: int = 0,
@@ -340,7 +340,10 @@ async def admin_payments(
     from app.models.billing import BillingPayment
 
     filters = []
-    if status_group:
+    if status_group == "card_refused":
+        # Recusas ainda sem pagamento: quem precisa trocar o cartão
+        filters += [BillingPayment.card_refused.is_(True), BillingPayment.status.not_in(billing.PAID_STATUSES)]
+    elif status_group:
         filters.append(BillingPayment.status.in_(_PAYMENT_GROUPS[status_group]))
     if kind:
         filters.append(BillingPayment.kind == kind)
@@ -380,6 +383,7 @@ async def admin_payments(
             "status": r.status, "due_date": r.due_date.isoformat() if r.due_date else None,
             "paid_on": r.paid_on.isoformat() if r.paid_on else None, "invoice_url": r.invoice_url,
             "description": r.description, "last_event": r.last_event,
+            "method": billing.payment_method_of(r), "card_refused": bool(r.card_refused),
             "updated_at": r.updated_at.isoformat() if r.updated_at else None,
         } for r in rows],
     }

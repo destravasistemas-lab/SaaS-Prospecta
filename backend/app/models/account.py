@@ -62,6 +62,11 @@ class Account(Base):
     # REFUSED; DISABLED quando o Asaas não ofereceu
     pix_auto_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     pix_auto_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # Forma de pagamento da assinatura: CREDIT_CARD (cobrado sozinho todo mês) ou PIX.
+    # None = assinatura antiga (fatura com Pix, boleto ou cartão, tratada como Pix)
+    payment_method: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # Cartão salvo no Asaas depois do primeiro pagamento (ex.: "VISA •••• 1234")
+    card_label: Mapped[str | None] = mapped_column(String(40), nullable=True)
     # Saldo de tokens de IA comprados em pacotes extras (gasto depois da franquia do plano)
     ai_extra_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(

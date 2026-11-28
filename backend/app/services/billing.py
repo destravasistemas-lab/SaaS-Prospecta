@@ -55,6 +55,12 @@ DEFAULT_PLANS = [
 ]
 AUDIENCE_COMPANY = "company"
 AUDIENCE_SUB_ACCOUNT = "sub_account"
+# Plano de teste (ex.: R$ 5 para conferir a cobrança de ponta a ponta): só o super admin vê e assina
+AUDIENCE_INTERNAL = "internal"
+
+METHOD_CARD = "CREDIT_CARD"
+METHOD_PIX = "PIX"
+CARD_REFUSED_EVENT = "PAYMENT_CREDIT_CARD_CAPTURE_REFUSED"
 
 STATUS_COURTESY = "courtesy"
 STATUS_TRIAL = "trial"
@@ -312,10 +318,31 @@ async def record_payment(db: AsyncSession, payment: dict, *, event: str | None =
     row.due_date = _asaas_date(payment.get("dueDate")) or row.due_date
     row.paid_on = (_asaas_date(payment.get("clientPaymentDate")) or _asaas_date(payment.get("paymentDate"))
                    or _asaas_date(payment.get("confirmedDate")) or row.paid_on)
+    if event == CARD_REFUSED_EVENT:
+        row.card_refused = True
     if event:
         row.last_event = event
     await db.flush()
     return row
+
+
+def card_label(payment: dict) -> str | None:
+    """Bandeira e final do cartão que pagou ("VISA •••• 1234"), se o Asaas mandou."""
+    card = payment.get("creditCard") or {}
+    number = str(card.get("creditCardNumber") or "")[-4:]
+    if not number:
+        return None
+    brand = str(card.get("creditCardBrand") or "").upper()
+    return f"{brand} •••• {number}".strip()[:40]
+
+
+def payment_method_of(row) -> str | None:
+    """Forma de pagamento para o histórico: CREDIT_CARD, PIX, PIX_AUTOMATIC, BOLETO ou a que o Asaas mandou."""
+    if row.pix_automatic:
+        return "PIX_AUTOMATIC"
+    if row.billing_type in (None, "UNDEFINED"):
+        return None
+    return row.billing_type
 
 
 PIX_AUTO_OFFERED = "CREATED"
@@ -387,4 +414,5 @@ def summary(access: Access, acc: Account | None, plan: Plan | None) -> dict:
         "plan_name": plan.name if plan else None,
         "subscribed": bool(acc and acc.asaas_subscription_id),
         "has_pending_payment": bool(acc and acc.pending_payment_id),
+        "payment_method": (acc.payment_method or METHOD_PIX) if acc and acc.asaas_subscription_id else None,
     }

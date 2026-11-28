@@ -17,6 +17,9 @@ export default function BillingBanner({ me }: { me: Me | null }) {
     text = b.days_left === 0
       ? t('Seu teste grátis termina hoje. Escolha um plano para não perder o acesso.', 'Your free trial ends today. Pick a plan to keep access.')
       : t(`Seu teste grátis termina em ${b.days_left} dia(s). Escolha um plano para não perder o acesso.`, `Your free trial ends in ${b.days_left} day(s). Pick a plan to keep access.`)
+  } else if (b.status === 'past_due' && b.payment_method === 'CREDIT_CARD') {
+    tone = 'red'
+    text = t(`Não conseguimos cobrar a mensalidade no seu cartão. Atualize o cartão em Planos até ${date} para não pausar o acesso.`, `We couldn't charge your card for the monthly fee. Update the card in Plans by ${date} to keep access.`)
   } else if (b.status === 'past_due') {
     tone = 'red'
     text = t(`Pagamento em atraso. Pague até ${date} para não pausar o acesso.`, `Payment overdue. Pay by ${date} to keep access.`)

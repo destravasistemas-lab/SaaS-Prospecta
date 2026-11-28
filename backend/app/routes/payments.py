@@ -32,8 +32,8 @@ from app.schemas.subscription import (
 )
 from app.services.asaas_service import asaas_service
 from app.services import billing
-from app.models.billing import AIPackPurchase
-from app.routes.billing import mark_pack_paid
+from app.models.billing import AIPackPurchase, BillingPayment
+from app.routes.billing import mark_pack_paid, remember_card, replaced_key
 
 logger = logging.getLogger(__name__)
 
@@ -334,11 +334,18 @@ async def _pix_automatic_event(db: AsyncSession, event: str, data: dict) -> None
     if event.startswith("PIX_AUTOMATIC_RECURRING_PAYMENT_INSTRUCTION_"):
         instruction = data.get("paymentInstruction") or {}
         payment_id = instruction.get("paymentId")
-        if event.endswith("_REFUSED") and payment_id:
+        if not payment_id:
+            return
+        refused = event.endswith(("_REFUSED", "_CANCELLED"))
+        if event.endswith("_REFUSED"):
             # Débito recusado: a cobrança fica em aberto e a tela volta a mostrar o Pix para pagar
             store = await get_store()
             await store.set_ttl(f"pixauto:refused:{payment_id}", "1", 60 * 60 * 24 * 45)
             logger.info("Pix Automático: débito recusado para a cobrança %s", payment_id)
+        # Histórico: a cobrança é (ou deixou de ser) paga pelo débito do Pix Automático
+        row = await billing.record_payment(db, {"id": payment_id})
+        if row is not None:
+            row.pix_automatic = not refused
         return
     if not event.startswith("PIX_AUTOMATIC_RECURRING_AUTHORIZATION_"):
         return
@@ -360,6 +367,67 @@ async def _pix_automatic_event(db: AsyncSession, event: str, data: dict) -> None
         return
     if billing.apply_pix_authorization(acc, auth, event):
         logger.info("Pix Automático da conta %s: %s", acc.id, acc.pix_auto_status)
+
+
+async def _subscription_event(db: AsyncSession, event: str, subscription: dict) -> None:
+    """SUBSCRIPTION_*: só a assinatura apagada direto no Asaas muda algo aqui (o resto chega pelas cobranças)."""
+    sub_id = subscription.get("id")
+    logger.info("Webhook recebido: %s - Assinatura: %s", event, sub_id)
+    if event != "SUBSCRIPTION_DELETED" or not sub_id:
+        return
+    from app.core.redis import get_store
+    if await (await get_store()).get(replaced_key(sub_id)):
+        return  # troca de plano ou de forma de pagamento: a conta já está na assinatura nova
+    acc = (await db.execute(select(Account).where(Account.asaas_subscription_id == sub_id))).scalar_one_or_none()
+    if acc is not None:
+        acc.asaas_subscription_id = None
+        acc.pending_payment_id = None
+        acc.card_label = None
+        acc.pix_auto_id = None
+        acc.pix_auto_status = None
+        if acc.billing_status not in (None, billing.STATUS_COURTESY):
+            acc.billing_status = billing.STATUS_CANCELED
+        logger.warning("Assinatura %s da conta %s apagada no Asaas: renovação cancelada", sub_id, acc.id)
+    from app.models.billing import SubAccountOrder
+    from app.services import sub_accounts
+    for order in (await db.execute(select(SubAccountOrder).where(
+        SubAccountOrder.asaas_subscription_id == sub_id, SubAccountOrder.status == sub_accounts.PENDING,
+    ))).scalars().all():
+        order.status = sub_accounts.CANCELED
+
+
+async def _mark_pix_automatic(acc: Account, row, payment: dict) -> None:
+    """Mensalidade paga em Pix com o Pix Automático ativo e sem débito recusado: veio do débito automático."""
+    if row is None or payment.get("billingType") != "PIX" or acc.pix_auto_status != billing.PIX_AUTO_ACTIVE:
+        return
+    from app.core.redis import get_store
+    store = await get_store()
+    if not await store.get(f"pixauto:refused:{payment.get('id')}"):
+        row.pix_automatic = True
+
+
+async def _notify_card_problem(db: AsyncSession, acc: Account, payment: dict) -> None:
+    """Cartão recusado ou mensalidade do cartão vencida: um email por cobrança pedindo outro cartão."""
+    from app.core.redis import get_store
+    from app.services.email_service import send_card_problem_email
+
+    store = await get_store()
+    if not await store.set_nx_ttl(f"card_notice:{payment.get('id')}", "1", 60 * 60 * 24 * 45):
+        return
+    to, name = acc.customer_email, acc.customer_name or acc.brand_name
+    if not to:
+        admin = (await db.execute(
+            select(User).where(User.tenant_id == acc.id, User.role == "admin").order_by(User.created_at).limit(1)
+        )).scalar_one_or_none()
+        to = admin.username if admin and "@" in (admin.username or "") else None
+        name = (admin.full_name if admin else None) or name
+    if not to:
+        logger.warning("Cartão recusado na conta %s, mas ela não tem email para avisar", acc.id)
+        return
+    try:
+        await send_card_problem_email(to, name or "", payment.get("value"), payment.get("invoiceUrl"))
+    except Exception as exc:
+        logger.warning("Aviso de cartão recusado não enviado para a conta %s: %s", acc.id, exc)
 
 
 @router.post("/webhook/asaas")
@@ -390,6 +458,10 @@ async def handle_asaas_webhook(
             await _pix_automatic_event(db, event, data)
             await db.commit()
             return {"status": "ok"}
+        if event and event.startswith("SUBSCRIPTION_"):
+            await _subscription_event(db, event, data.get("subscription") or {})
+            await db.commit()
+            return {"status": "ok"}
         payment_data = data.get("payment", {})
         payment_id = payment_data.get("id")
         
@@ -401,7 +473,7 @@ async def handle_asaas_webhook(
 
         # Histórico de pagamentos do super admin (toda cobrança, conhecida ou não)
         owner, kind = await billing.payment_owner(db, payment_data)
-        await billing.record_payment(db, payment_data, event=event, account_id=owner, kind=kind)
+        row = await billing.record_payment(db, payment_data, event=event, account_id=owner, kind=kind)
         
         # Subconta paga pela agência: o primeiro pagamento cria a subconta
         sub_id = payment_data.get("subscription")
@@ -437,13 +509,21 @@ async def handle_asaas_webhook(
             if acc is not None:
                 if event in ("PAYMENT_CONFIRMED", "PAYMENT_RECEIVED"):
                     billing.apply_paid(acc, payment_data.get("dueDate"), payment_id)
+                    remember_card(acc, payment_data)
+                    await _mark_pix_automatic(acc, row, payment_data)
                     logger.info(f"Assinatura paga: conta {acc.id}")
                 elif event == "PAYMENT_CREATED":
                     acc.pending_payment_id = payment_id
+                elif event == billing.CARD_REFUSED_EVENT:
+                    acc.pending_payment_id = payment_id
+                    logger.warning("Cartão recusado na mensalidade %s da conta %s", payment_id, acc.id)
+                    await _notify_card_problem(db, acc, payment_data)
                 elif event == "PAYMENT_OVERDUE":
                     acc.pending_payment_id = payment_id
                     if acc.billing_status not in (None, billing.STATUS_COURTESY):
                         acc.billing_status = billing.STATUS_PAST_DUE
+                    if acc.payment_method == billing.METHOD_CARD and acc.card_label:
+                        await _notify_card_problem(db, acc, payment_data)
                 elif event in ("PAYMENT_DELETED", "PAYMENT_REFUNDED") and acc.pending_payment_id == payment_id:
                     acc.pending_payment_id = None
                 await db.commit()

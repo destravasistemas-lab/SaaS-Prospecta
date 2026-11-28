@@ -96,6 +96,10 @@ class BillingPayment(Base):
     invoice_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     description: Mapped[str | None] = mapped_column(String(255), nullable=True)
     last_event: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    # Paga pelo débito do Pix Automático (o Asaas não marca isso na cobrança)
+    pix_automatic: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # O Asaas avisou que a cobrança no cartão foi recusada
+    card_refused: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc),

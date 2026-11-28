@@ -136,6 +136,22 @@ async def send_account_approved_email(to: str, name: str) -> bool:
     return await send_email(to, f"Seu acesso ao {BRAND} foi liberado", html)
 
 
+async def send_card_problem_email(to: str, name: str, value: float | None, invoice_url: str | None) -> bool:
+    """Mensalidade no cartão recusada ou vencida: pede para pagar com outro cartão."""
+    link = invoice_url or f"{settings.app_url}/app/planos"
+    amount = f"R$ {value:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") if value else "a mensalidade"
+    html = _layout(
+        "Não conseguimos cobrar no seu cartão",
+        [f"Olá {escape(name)}," if name else "Olá,",
+         f"A cobrança de <b>{amount}</b> da sua assinatura do {BRAND} não passou no cartão cadastrado.",
+         "Para não pausar o acesso, abra a fatura e pague com outro cartão (ou com o mesmo, depois de falar "
+         "com o banco). Você também acha a fatura em Planos, no painel."],
+        "Atualizar cartão e pagar", link,
+        "Se você já pagou, pode ignorar este email.",
+    )
+    return await send_email(to, f"Cartão recusado na assinatura do {BRAND}", html)
+
+
 async def send_reset_email(to: str, token: str, username: str) -> bool:
     link = f"{settings.app_url}/reset-password?token={token}"
     html = _layout(

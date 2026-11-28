@@ -142,6 +142,11 @@ _MIGRATIONS = [
     "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS pix_auto_id VARCHAR(64)",
     "ALTER TABLE post_schedules ADD COLUMN IF NOT EXISTS post_type VARCHAR(10) NOT NULL DEFAULT 'FEED'",
     "ALTER TABLE plans ADD COLUMN IF NOT EXISTS audience VARCHAR(20) NOT NULL DEFAULT 'company'",
+    # Assinatura no cartão ou no Pix
+    "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS payment_method VARCHAR(20)",
+    "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS card_label VARCHAR(40)",
+    "ALTER TABLE billing_payments ADD COLUMN IF NOT EXISTS pix_automatic BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE billing_payments ADD COLUMN IF NOT EXISTS card_refused BOOLEAN NOT NULL DEFAULT FALSE",
     "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS pix_auto_status VARCHAR(20)",
     # IA da plataforma: quem já tinha chave própria continua usando a dela
     "ALTER TABLE ai_configs ADD COLUMN IF NOT EXISTS use_own_key BOOLEAN",

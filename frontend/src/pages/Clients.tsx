@@ -9,6 +9,7 @@ import { useI18n } from '../i18n'
 import HelpLink from '../components/HelpLink'
 import { type Plan } from './Pricing'
 import { makeFormat } from '../utils/format'
+import { usePaymentPoll } from '../utils/payment'
 
 interface Client {
   id: string
@@ -293,18 +294,15 @@ export default function Clients() {
     }
   }
 
-  // Enquanto o pagamento não chega, confere a cada 5 s; pago, a subconta aparece na lista.
-  useEffect(() => {
-    if (!order || order.status !== 'pending') return
-    const id = window.setInterval(async () => {
-      try {
-        const { data } = await api.get<SubOrder>(`/auth/clients/orders/${order.id}`)
-        setOrder((prev) => (prev && prev.id === data.id ? { ...prev, ...data, pix_image: data.pix_image ?? prev.pix_image, pix_payload: data.pix_payload ?? prev.pix_payload } : prev))
-        if (data.status !== 'pending') await loadData()
-      } catch { /* tenta de novo no próximo ciclo */ }
-    }, 5000)
-    return () => window.clearInterval(id)
-  }, [order?.id, order?.status])
+  // Enquanto o pagamento não chega, confere a cada 15 s e ao voltar para a aba; pago, a subconta aparece na lista.
+  usePaymentPoll(async () => {
+    if (!order) return
+    try {
+      const { data } = await api.get<SubOrder>(`/auth/clients/orders/${order.id}`)
+      setOrder((prev) => (prev && prev.id === data.id ? { ...prev, ...data, pix_image: data.pix_image ?? prev.pix_image, pix_payload: data.pix_payload ?? prev.pix_payload } : prev))
+      if (data.status !== 'pending') await loadData()
+    } catch { /* tenta de novo no próximo ciclo */ }
+  }, order?.status === 'pending')
 
   async function handleDelete(clientId: string) {
     if (!confirm(t('Desativar este cliente? Se ele tem plano de subconta, a cobrança mensal dele também é cancelada.', 'Deactivate this client? If it has a sub-account plan, its monthly charge is canceled too.'))) return

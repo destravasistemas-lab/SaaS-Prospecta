@@ -480,14 +480,15 @@ function groups(t: T, callingOn: boolean, superAdmin: boolean): Group[] {
           ),
           steps: [
             t('Depois que o cadastro é aprovado, você tem alguns dias de teste grátis, sem cartão. O painel avisa quando faltam 3 dias.', 'Once your sign-up is approved, you get a few free trial days, no card. The panel warns you when 3 days are left.'),
-            t('Clique em Assinar no plano, informe nome e CPF ou CNPJ e pague o Pix. Para cartão ou boleto, use o link da fatura. A tela confirma sozinha.', 'Click Subscribe on a plan, enter the name and CPF or CNPJ and pay the Pix. For card or bank slip, use the invoice link. The screen confirms by itself.'),
-            t('A cobrança se repete todo mês. Para trocar de plano, clique em Mudar para este plano; para parar, em Cancelar renovação.', 'Billing repeats every month. To switch plans, click Switch to this plan; to stop, click Cancel renewal.'),
+            t('Clique em Assinar no plano, informe nome e CPF ou CNPJ e escolha a forma de pagamento. No cartão, a página segura do Asaas abre em outra aba: você digita o cartão uma vez e as mensalidades são cobradas nele sozinhas. No Pix, o QR Code aparece na tela. A tela confirma sozinha.', "Click Subscribe on a plan, enter the name and CPF or CNPJ and choose the payment method. By card, Asaas' secure page opens in a new tab: you enter the card once and monthly fees are charged to it automatically. By Pix, the QR code shows on screen. The screen confirms by itself."),
+            t('A cobrança se repete todo mês. Para trocar entre cartão e Pix, use Trocar para cartão ou Trocar para Pix no quadro do plano. Para trocar de plano, clique em Mudar para este plano; para parar, em Cancelar renovação.', 'Billing repeats every month. To switch between card and Pix, use Switch to card or Switch to Pix in the plan box. To switch plans, click Switch to this plan; to stop, click Cancel renewal.'),
           ],
           rules: [
             t('Se o pagamento atrasar, o acesso continua por alguns dias de tolerância. Depois, só a tela de Planos funciona até pagar.', 'If payment is late, access continues for a few grace days. After that, only the Plans screen works until you pay.'),
+            t('Se o cartão for recusado, você recebe um email e a tela de Planos mostra o botão Atualizar cartão e pagar.', 'If the card is declined, you get an email and the Plans screen shows the Update card and pay button.'),
             t('Ao cancelar, o acesso vai até o fim do período já pago.', 'If you cancel, access lasts until the end of the period you already paid.'),
             t('Os limites do plano (usuários, empresas clientes, módulos e uso da IA) valem enquanto ele estiver ativo.', 'Plan limits (users, client companies, modules and AI usage) apply while it is active.'),
-            t('Empresas-filhas de uma agência usam o plano da agência.', "An agency's client businesses use the agency's plan."),
+            t('Subcontas de agência têm o plano que a agência pagou para elas. As antigas, sem plano próprio, usam o plano da agência.', "Agency sub-accounts have the plan the agency paid for them. Older ones, without their own plan, use the agency's plan."),
           ],
         },
         ...(superAdmin ? [{

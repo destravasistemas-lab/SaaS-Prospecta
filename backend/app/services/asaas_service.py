@@ -142,10 +142,16 @@ class AsaasService:
         return response.json()
 
     async def create_subscription(self, customer_id: str, value: float, next_due_date: str,
-                                  description: str, external_reference: str | None = None) -> dict:
-        """Assinatura mensal. billingType UNDEFINED: o cliente escolhe Pix, boleto ou cartão na fatura."""
+                                  description: str, external_reference: str | None = None,
+                                  billing_type: str = "UNDEFINED") -> dict:
+        """Assinatura mensal.
+
+        UNDEFINED: a fatura aceita Pix, boleto ou cartão, e o Asaas oferece o Pix Automático
+        quando a conta tem. CREDIT_CARD sem dados do cartão: o cliente digita o cartão na página
+        de pagamento do Asaas (invoiceUrl) e as próximas mensalidades são cobradas nele.
+        """
         payload = {
-            "customer": customer_id, "billingType": "UNDEFINED", "value": value,
+            "customer": customer_id, "billingType": billing_type, "value": value,
             "nextDueDate": next_due_date, "cycle": "MONTHLY", "description": description,
         }
         if external_reference:
@@ -155,10 +161,13 @@ class AsaasService:
         except httpx.HTTPStatusError as exc:
             # Conta sem Pix Automático liberado: assina sem a oferta em vez de falhar
             text = exc.response.text.lower()
-            if exc.response.status_code != 400 or not ("pix autom" in text or "pixautomatic" in text):
+            if billing_type == "CREDIT_CARD" or exc.response.status_code != 400 or not ("pix autom" in text or "pixautomatic" in text):
                 raise
             logger.warning("Asaas recusou o Pix Automático na assinatura; criando sem ele")
             return await self._call("POST", "/subscriptions", json={**payload, "pixAutomaticAuthorizationMode": "DISABLED"})
+
+    async def get_subscription(self, subscription_id: str) -> dict:
+        return await self._call("GET", f"/subscriptions/{subscription_id}")
 
     async def cancel_subscription(self, subscription_id: str) -> dict:
         return await self._call("DELETE", f"/subscriptions/{subscription_id}")
