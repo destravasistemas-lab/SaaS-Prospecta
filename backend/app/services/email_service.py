@@ -1,4 +1,7 @@
 import logging
+import re
+from email.utils import parseaddr
+
 import httpx
 
 from app.core.config import settings
@@ -8,9 +11,35 @@ logger = logging.getLogger(__name__)
 RESEND_API = "https://api.resend.com/emails"
 
 
+_EMAIL_RE = re.compile(r"^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$")
+
+
+def sender() -> str | None:
+    """Remetente no formato que o Resend aceita ("Nome <email@dominio>").
+
+    EMAIL_FROM pode vir só com o e-mail ou já com o nome ("Prospecta <contato@...>"),
+    e com aspas ou espaços sobrando; tudo isso vira um endereço válido aqui.
+    """
+    raw = (settings.email_from or "").strip().strip("\"'").strip()
+    name, addr = parseaddr(raw)
+    addr = addr.strip().strip("\"'")
+    if not _EMAIL_RE.match(addr):
+        return None
+    name = (name or settings.email_from_name or "").strip().strip("\"'").strip()
+    if not name:
+        return addr
+    if any(c in name for c in '",<>@;:()[]'):
+        name = '"' + name.replace('"', '') + '"'
+    return f"{name} <{addr}>"
+
+
 async def send_email(to: str, subject: str, html: str) -> bool:
     if not settings.resend_api_key:
         logger.warning("Resend not configured — skipping email to %s: %s", to, subject)
+        return False
+    from_header = sender()
+    if not from_header:
+        logger.error("EMAIL_FROM inválido (%r): use um endereço como contato@seudominio.com.br", settings.email_from)
         return False
 
     try:
@@ -22,7 +51,7 @@ async def send_email(to: str, subject: str, html: str) -> bool:
                     "Content-Type": "application/json",
                 },
                 json={
-                    "from": f"{settings.email_from_name} <{settings.email_from}>",
+                    "from": from_header,
                     "to": [to],
                     "subject": subject,
                     "html": html,

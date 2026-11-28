@@ -155,6 +155,17 @@ _MIGRATIONS = [
     "ALTER TABLE ai_usage_days ADD COLUMN IF NOT EXISTS rate_limited INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE ai_usage_days ADD COLUMN IF NOT EXISTS queue_wait_ms BIGINT NOT NULL DEFAULT 0",
     "ALTER TABLE knowledge_chunks ADD COLUMN IF NOT EXISTS embedding_model VARCHAR(64)",
+    # WhatsApp: um número ativo em uma empresa só. Fica a conexão mais recente; a outra
+    # empresa vê "Revogado" e pode reconectar (aí o número passa para ela).
+    """
+    UPDATE meta_connections SET status = 'revoked'
+    WHERE provider = 'whatsapp' AND status = 'active' AND phone_number_id IS NOT NULL
+      AND id NOT IN (
+        SELECT DISTINCT ON (phone_number_id) id FROM meta_connections
+        WHERE provider = 'whatsapp' AND status = 'active' AND phone_number_id IS NOT NULL
+        ORDER BY phone_number_id, updated_at DESC NULLS LAST, created_at DESC NULLS LAST
+      )
+    """,
     # Fila de disparos: as tabelas nasceram no deploy de 11/11 (revertido) sem estas colunas
     "ALTER TABLE broadcast_jobs ADD COLUMN IF NOT EXISTS include_without_opt_in BOOLEAN NOT NULL DEFAULT FALSE",
     "ALTER TABLE broadcast_jobs ADD COLUMN IF NOT EXISTS skipped INTEGER NOT NULL DEFAULT 0",

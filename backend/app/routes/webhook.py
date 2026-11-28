@@ -1124,17 +1124,25 @@ def _verify_signature(body: bytes, signature_header: str) -> bool:
 async def _resolve_wpp_tenant(
     phone_number_id: str, db: AsyncSession
 ) -> tuple[MetaConnection | None, Account | None]:
-    """Find tenant by WhatsApp phone_number_id stored in meta_connections."""
+    """Find tenant by WhatsApp phone_number_id stored in meta_connections.
+
+    Com o número ativo em mais de uma empresa vale a conexão mais recente, como no
+    Instagram. Conectar o número numa empresa já o desativa nas outras.
+    """
     result = await db.execute(
         select(MetaConnection).where(
             MetaConnection.phone_number_id == phone_number_id,
             MetaConnection.provider == PROVIDER_WHATSAPP,
             MetaConnection.status == STATUS_ACTIVE,
-        )
+        ).order_by(MetaConnection.updated_at.desc())
     )
-    conn = result.scalar_one_or_none()
-    if not conn:
+    conns = result.scalars().all()
+    if not conns:
         return None, None
+    if len({c.account_id for c in conns}) > 1:
+        logger.warning("phone_number_id %s ativo em %d empresas; usando a conexão mais recente",
+                       phone_number_id, len(conns))
+    conn = conns[0]
     acc_result = await db.execute(select(Account).where(Account.id == conn.account_id))
     return conn, acc_result.scalar_one_or_none()
 
@@ -1314,7 +1322,9 @@ async def _get_tenant_by_phone_id_cached(
                     )
                 )
                 conn = conn_result.scalar_one_or_none()
-                return conn, account
+                if conn and conn.status == STATUS_ACTIVE and conn.phone_number_id == phone_number_id:
+                    return conn, account
+        _tenant_cache.pop(phone_number_id, None)
 
     conn, account = await _resolve_wpp_tenant(phone_number_id, db)
     if account:

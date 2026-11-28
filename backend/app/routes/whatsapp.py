@@ -22,7 +22,7 @@ from app.core.security import get_current_user
 from app.core.ws_manager import ws_manager
 from app.models.user import User
 from app.models.account import Account
-from app.models.meta_connection import MetaConnection, PROVIDER_WHATSAPP, STATUS_ACTIVE
+from app.models.meta_connection import MetaConnection, PROVIDER_WHATSAPP, STATUS_ACTIVE, STATUS_REVOKED
 from app.models.conversation import Conversation
 from app.models.message import Message
 from app.models.lead import Lead, LeadStatus
@@ -250,6 +250,7 @@ async def embedded_signup_complete(
         )
         db.add(conn)
 
+    await _release_number_elsewhere(current_user.tenant_id, body.phone_number_id, db)
     await db.flush()
     logger.info(
         "Embedded Signup concluído: tenant=%s waba=%s phone=%s business=%s",
@@ -594,6 +595,7 @@ async def set_credentials(
         )
         db.add(conn)
 
+    await _release_number_elsewhere(current_user.tenant_id, body.phone_number_id, db)
     await db.flush()
     return WppCredentialsOut(
         id=conn.id,
@@ -1077,6 +1079,24 @@ async def delete_followup_rule(
         raise HTTPException(404, t("Regra não encontrada.", "Rule not found."))
     await db.delete(rule)
     await db.flush()
+
+
+async def _release_number_elsewhere(tenant_id: str, phone_number_id: str, db: AsyncSession) -> None:
+    """Um número fica ativo numa empresa só: quem conecta agora leva as mensagens e as chamadas."""
+    others = (await db.execute(
+        select(MetaConnection).where(
+            MetaConnection.provider == PROVIDER_WHATSAPP,
+            MetaConnection.phone_number_id == phone_number_id,
+            MetaConnection.account_id != tenant_id,
+            MetaConnection.status == STATUS_ACTIVE,
+        )
+    )).scalars().all()
+    for other in others:
+        other.status = STATUS_REVOKED
+        logger.warning("Número %s desconectado da empresa %s: foi conectado na empresa %s",
+                       phone_number_id, other.account_id, tenant_id)
+    from app.routes.webhook import _tenant_cache
+    _tenant_cache.pop(phone_number_id, None)
 
 
 async def _get_or_create_conv_for_lead(tenant_id: str, lead_id: str, db: AsyncSession) -> Conversation:

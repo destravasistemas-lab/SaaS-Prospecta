@@ -148,7 +148,15 @@ class AsaasService:
         }
         if external_reference:
             payload["externalReference"] = external_reference
-        return await self._call("POST", "/subscriptions", json=payload)
+        try:
+            return await self._call("POST", "/subscriptions", json=payload)
+        except httpx.HTTPStatusError as exc:
+            # Conta sem Pix Automático liberado: assina sem a oferta em vez de falhar
+            text = exc.response.text.lower()
+            if exc.response.status_code != 400 or not ("pix autom" in text or "pixautomatic" in text):
+                raise
+            logger.warning("Asaas recusou o Pix Automático na assinatura; criando sem ele")
+            return await self._call("POST", "/subscriptions", json={**payload, "pixAutomaticAuthorizationMode": "DISABLED"})
 
     async def cancel_subscription(self, subscription_id: str) -> dict:
         return await self._call("DELETE", f"/subscriptions/{subscription_id}")
