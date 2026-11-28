@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import String, Text, DateTime, Boolean, Index, JSON
+from sqlalchemy import String, Text, DateTime, Boolean, Index, JSON, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -16,6 +16,8 @@ STATUS_ACTIVE = "active"
 STATUS_EXPIRED = "expired"
 STATUS_NEEDS_REAUTH = "needs_reauth"
 STATUS_REVOKED = "revoked"
+
+_ACTIVE_WPP_NUMBER = "provider = 'whatsapp' AND status = 'active' AND phone_number_id IS NOT NULL"
 
 
 class MetaConnection(Base):
@@ -67,6 +69,11 @@ class MetaConnection(Base):
         Index("ix_meta_conn_account_provider", "account_id", "provider"),
         Index("ix_meta_conn_page_id", "page_id"),
         Index("ix_meta_conn_ig_biz", "ig_business_account_id"),
+        # Um número de WhatsApp ativo em uma empresa só (o webhook roteia pelo phone_number_id)
+        Index(
+            "uq_meta_conn_active_wpp_number", "phone_number_id", unique=True,
+            postgresql_where=text(_ACTIVE_WPP_NUMBER), sqlite_where=text(_ACTIVE_WPP_NUMBER),
+        ),
         Index("ix_meta_conn_waba", "waba_id"),
         Index("ix_meta_conn_phone_number_id", "phone_number_id"),
     )

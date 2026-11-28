@@ -76,6 +76,10 @@ async def delete_account(
     if not account:
         raise HTTPException(status_code=404, detail="Conta não encontrada")
 
+    from sqlalchemy import delete as sa_delete
+    from app.models.meta_connection import MetaConnection
+    # Sem isso a conexão ficava ativa e o webhook podia mandar as mensagens para a conta apagada
+    await db.execute(sa_delete(MetaConnection).where(MetaConnection.account_id == account.id))
     await db.delete(account)
     await db.flush()
     return {"detail": "Conta removida"}

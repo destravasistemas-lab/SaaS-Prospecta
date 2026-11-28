@@ -1130,10 +1130,13 @@ async def _resolve_wpp_tenant(
     Instagram. Conectar o número numa empresa já o desativa nas outras.
     """
     result = await db.execute(
-        select(MetaConnection).where(
+        select(MetaConnection)
+        .join(Account, Account.id == MetaConnection.account_id)
+        .where(
             MetaConnection.phone_number_id == phone_number_id,
             MetaConnection.provider == PROVIDER_WHATSAPP,
             MetaConnection.status == STATUS_ACTIVE,
+            Account.is_active.is_not(False),
         ).order_by(MetaConnection.updated_at.desc())
     )
     conns = result.scalars().all()

@@ -10,8 +10,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.core.config import settings
+from app.models.account import Account
 from app.models.message import Message
 from app.models.meta_connection import MetaConnection, STATUS_ACTIVE, STATUS_REVOKED
 from app.routes import webhook
@@ -23,21 +25,80 @@ from tests.test_whatsapp_flow import _signed_post, _wa_payload, _wpp_tenant
 
 
 @pytest.mark.asyncio
-async def test_number_active_in_two_companies_goes_to_the_newest(client, db_session):
-    old_acc, old_conn = await _wpp_tenant(db_session, "PNID_DUP")
-    new_acc, new_conn = await _wpp_tenant(db_session, "PNID_DUP")
-    old_conn.updated_at = datetime.now(timezone.utc) - timedelta(days=3)
-    new_conn.updated_at = datetime.now(timezone.utc)
+async def test_database_refuses_a_second_active_connection_for_a_number(db_session):
+    acc, _ = await _wpp_tenant(db_session, "PNID_UNIQ")
+    other = Account(brand_name="Outra")
+    db_session.add(other)
+    await db_session.flush()
+    db_session.add(MetaConnection(id=str(uuid.uuid4()), account_id=other.id, provider="whatsapp",
+                                  phone_number_id="PNID_UNIQ", access_token_encrypted="x", status=STATUS_ACTIVE))
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_revoked_or_other_provider_rows_do_not_count_as_duplicates(db_session):
+    acc, _ = await _wpp_tenant(db_session, "PNID_SAFE")
+    other = Account(brand_name="Outra")
+    db_session.add(other)
+    await db_session.flush()
+    db_session.add(MetaConnection(id=str(uuid.uuid4()), account_id=other.id, provider="whatsapp",
+                                  phone_number_id="PNID_SAFE", access_token_encrypted="x", status=STATUS_REVOKED))
+    await db_session.flush()
+
+
+@pytest.mark.asyncio
+async def test_webhook_ignores_a_deactivated_company(client, db_session):
+    acc, _ = await _wpp_tenant(db_session, "PNID_OFF")
+    acc.is_active = False
     await db_session.flush()
     webhook._tenant_cache.clear()
-
-    payload = _wa_payload("PNID_DUP", messages=[{
-        "from": "5583911119999", "id": "wamid.DUP_1", "timestamp": "0", "type": "text", "text": {"body": "oi"}}])
-    with patch("app.routes.webhook._push_inbound", new_callable=AsyncMock):
-        resp = await _signed_post(client, payload)
+    payload = _wa_payload("PNID_OFF", messages=[{
+        "from": "5583911118888", "id": "wamid.OFF_1", "timestamp": "0", "type": "text", "text": {"body": "oi"}}])
+    resp = await _signed_post(client, payload)
     assert resp.status_code == 200
-    msgs = (await db_session.execute(select(Message).where(Message.message_id == "wamid.DUP_1"))).scalars().all()
-    assert [m.tenant_id for m in msgs] == [new_acc.id]
+    assert (await db_session.execute(select(Message).where(Message.message_id == "wamid.OFF_1"))).first() is None
+
+
+def _meta_http():
+    """Só o cliente HTTP que a rota abre para falar com a Meta (o do teste continua real)."""
+    inst = MagicMock()
+    inst.delete = AsyncMock()
+    cm = MagicMock()
+    cm.__aenter__ = AsyncMock(return_value=inst)
+    cm.__aexit__ = AsyncMock(return_value=False)
+    return patch("app.routes.auth.httpx.AsyncClient", return_value=cm), inst
+
+
+@pytest.mark.asyncio
+async def test_disconnect_keeps_a_shared_whatsapp_account_subscribed(client, db_session):
+    acc_a, conn_a = await _wpp_tenant(db_session, "PNID_SHARE_A")
+    acc_b, conn_b = await _wpp_tenant(db_session, "PNID_SHARE_B")
+    conn_a.waba_id = conn_b.waba_id = "WABA_SHARED"
+    await db_session.flush()
+    headers = await _admin(db_session, acc_a)
+    patcher, meta = _meta_http()
+    with patcher:
+        r = await client.delete(f"/api/v1/auth/meta/connections/{conn_a.id}", headers=headers)
+        assert r.status_code == 200
+    meta.delete.assert_not_called()  # a empresa B continua recebendo as mensagens
+
+    headers_b = await _admin(db_session, acc_b)
+    patcher, meta = _meta_http()
+    with patcher:
+        r = await client.delete(f"/api/v1/auth/meta/connections/{conn_b.id}", headers=headers_b)
+        assert r.status_code == 200
+    assert "WABA_SHARED/subscribed_apps" in meta.delete.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_deleting_the_account_removes_its_connections(client, db_session):
+    acc, conn = await _wpp_tenant(db_session, "PNID_GONE")
+    headers = await _admin(db_session, acc)
+    r = await client.delete(f"/api/v1/accounts/{acc.id}", headers=headers)
+    assert r.status_code == 200
+    assert (await db_session.execute(select(MetaConnection).where(MetaConnection.phone_number_id == "PNID_GONE"))).first() is None
 
 
 @pytest.mark.asyncio

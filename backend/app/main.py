@@ -155,17 +155,27 @@ _MIGRATIONS = [
     "ALTER TABLE ai_usage_days ADD COLUMN IF NOT EXISTS rate_limited INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE ai_usage_days ADD COLUMN IF NOT EXISTS queue_wait_ms BIGINT NOT NULL DEFAULT 0",
     "ALTER TABLE knowledge_chunks ADD COLUMN IF NOT EXISTS embedding_model VARCHAR(64)",
-    # WhatsApp: um número ativo em uma empresa só. Fica a conexão mais recente; a outra
-    # empresa vê "Revogado" e pode reconectar (aí o número passa para ela).
+    # Conexões de contas apagadas não recebem mais nada
+    """
+    UPDATE meta_connections SET status = 'revoked'
+    WHERE status = 'active'
+      AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = meta_connections.account_id)
+    """,
+    # WhatsApp: um número ativo em uma empresa só. Fica a conexão de conta ativa mais recente;
+    # a outra empresa vê "Revogado" e pode reconectar (aí o número passa para ela).
     """
     UPDATE meta_connections SET status = 'revoked'
     WHERE provider = 'whatsapp' AND status = 'active' AND phone_number_id IS NOT NULL
       AND id NOT IN (
-        SELECT DISTINCT ON (phone_number_id) id FROM meta_connections
-        WHERE provider = 'whatsapp' AND status = 'active' AND phone_number_id IS NOT NULL
-        ORDER BY phone_number_id, updated_at DESC NULLS LAST, created_at DESC NULLS LAST
+        SELECT DISTINCT ON (c.phone_number_id) c.id
+        FROM meta_connections c JOIN accounts a ON a.id = c.account_id
+        WHERE c.provider = 'whatsapp' AND c.status = 'active' AND c.phone_number_id IS NOT NULL
+        ORDER BY c.phone_number_id, COALESCE(a.is_active, TRUE) DESC,
+                 c.updated_at DESC NULLS LAST, c.created_at DESC NULLS LAST
       )
     """,
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_meta_conn_active_wpp_number ON meta_connections (phone_number_id) "
+    "WHERE provider = 'whatsapp' AND status = 'active' AND phone_number_id IS NOT NULL",
     # Fila de disparos: as tabelas nasceram no deploy de 11/11 (revertido) sem estas colunas
     "ALTER TABLE broadcast_jobs ADD COLUMN IF NOT EXISTS include_without_opt_in BOOLEAN NOT NULL DEFAULT FALSE",
     "ALTER TABLE broadcast_jobs ADD COLUMN IF NOT EXISTS skipped INTEGER NOT NULL DEFAULT 0",

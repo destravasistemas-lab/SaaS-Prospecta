@@ -22,7 +22,8 @@ from app.models.account import Account
 from app.models.conversation import Conversation
 from app.models.lead import Lead
 from app.models.message import Message
-from app.models.meta_connection import MetaConnection, PROVIDER_WHATSAPP, STATUS_ACTIVE
+from app.models.meta_connection import MetaConnection, PROVIDER_WHATSAPP, STATUS_ACTIVE, STATUS_REVOKED
+from sqlalchemy.exc import IntegrityError
 from app.models.user import User
 from app.models.whatsapp_call import WhatsAppCall
 from app.routes.privacy import purge_meta_user_data
@@ -295,21 +296,31 @@ async def test_calls_field_does_not_reach_the_message_handler(client, db_session
 
 
 @pytest.mark.asyncio
-async def test_number_connected_to_two_tenants_rings_nobody(client, db_session, ws):
+async def test_number_connected_to_two_tenants_cannot_happen_and_rings_only_the_owner(client, db_session, ws):
+    account, number, *_ = await _tenant(db_session)
+    other = Account(brand_name="Outro")
+    db_session.add(other)
+    await db_session.flush()
+    # O banco não aceita o mesmo número ativo em duas empresas (tocar para as duas vazaria a chamada)
+    db_session.add(MetaConnection(
+        id=str(uuid.uuid4()), account_id=other.id, provider=PROVIDER_WHATSAPP, phone_number_id=number,
+        access_token_encrypted=encrypt_token("x"), status=STATUS_ACTIVE,
+    ))
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+    await db_session.rollback()
+
     account, number, *_ = await _tenant(db_session)
     other = Account(brand_name="Outro")
     db_session.add(other)
     await db_session.flush()
     db_session.add(MetaConnection(
         id=str(uuid.uuid4()), account_id=other.id, provider=PROVIDER_WHATSAPP, phone_number_id=number,
-        access_token_encrypted=encrypt_token("x"), status=STATUS_ACTIVE,
+        access_token_encrypted=encrypt_token("x"), status=STATUS_REVOKED,
     ))
     await db_session.flush()
-
-    resp = await _post(client, _event(number, "wacid.1"))
-
-    assert resp.status_code == 200
-    assert ws.call_args_list == []
+    call = await _ringing(client, db_session, ws, number, account.id)
+    assert call is not None and call.tenant_id == account.id
 
 
 @pytest.mark.asyncio

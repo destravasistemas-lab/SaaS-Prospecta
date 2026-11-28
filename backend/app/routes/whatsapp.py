@@ -219,6 +219,7 @@ async def embedded_signup_complete(
     info = await whatsapp_service.get_phone_number_info(token, body.phone_number_id)
     display_number = info.get("display_phone_number") or body.phone_number_id
 
+    await _release_number_elsewhere(current_user.tenant_id, body.phone_number_id, db)
     result = await db.execute(
         select(MetaConnection).where(
             MetaConnection.account_id == current_user.tenant_id,
@@ -250,7 +251,6 @@ async def embedded_signup_complete(
         )
         db.add(conn)
 
-    await _release_number_elsewhere(current_user.tenant_id, body.phone_number_id, db)
     await db.flush()
     logger.info(
         "Embedded Signup concluído: tenant=%s waba=%s phone=%s business=%s",
@@ -565,6 +565,7 @@ async def set_credentials(
     if current_user.role != "admin":
         raise HTTPException(403, "Apenas admins podem configurar credenciais.")
 
+    await _release_number_elsewhere(current_user.tenant_id, body.phone_number_id, db)
     result = await db.execute(
         select(MetaConnection).where(
             MetaConnection.account_id == current_user.tenant_id,
@@ -595,7 +596,6 @@ async def set_credentials(
         )
         db.add(conn)
 
-    await _release_number_elsewhere(current_user.tenant_id, body.phone_number_id, db)
     await db.flush()
     return WppCredentialsOut(
         id=conn.id,
@@ -1095,6 +1095,8 @@ async def _release_number_elsewhere(tenant_id: str, phone_number_id: str, db: As
         other.status = STATUS_REVOKED
         logger.warning("Número %s desconectado da empresa %s: foi conectado na empresa %s",
                        phone_number_id, other.account_id, tenant_id)
+    if others:
+        await db.flush()  # antes de ativar o número aqui (índice único de número ativo)
     from app.routes.webhook import _tenant_cache
     _tenant_cache.pop(phone_number_id, None)
 

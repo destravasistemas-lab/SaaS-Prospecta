@@ -213,6 +213,9 @@ async def meta_callback(
             )
     elif provider == PROVIDER_WHATSAPP:
         waba_id_val = await _discover_waba(access_token, meta_user_id)
+        if connection and connection.phone_number_id:
+            from app.routes.whatsapp import _release_number_elsewhere
+            await _release_number_elsewhere(tenant_account_id, connection.phone_number_id, db)
 
     if provider != PROVIDER_ADS and not page:
         raise HTTPException(
@@ -315,11 +318,21 @@ async def delete_connection(
         token = decrypt_token(connection.access_token_encrypted)
         async with httpx.AsyncClient() as client:
             if connection.provider == PROVIDER_WHATSAPP and connection.waba_id:
-                # Stop receiving this WABA's webhooks
-                await client.delete(
-                    f"{settings.meta_graph_url}/{connection.waba_id}/subscribed_apps",
-                    params={"access_token": token},
-                )
+                # Para de receber os webhooks dessa conta do WhatsApp, a não ser que outra
+                # empresa ativa use a mesma: tirar o app derrubaria as mensagens dela.
+                shared = (await db.execute(
+                    select(MetaConnection.id).where(
+                        MetaConnection.provider == PROVIDER_WHATSAPP,
+                        MetaConnection.waba_id == connection.waba_id,
+                        MetaConnection.id != connection.id,
+                        MetaConnection.status == STATUS_ACTIVE,
+                    ).limit(1)
+                )).first()
+                if shared is None:
+                    await client.delete(
+                        f"{settings.meta_graph_url}/{connection.waba_id}/subscribed_apps",
+                        params={"access_token": token},
+                    )
             elif connection.meta_user_id:
                 await client.delete(
                     f"{settings.meta_graph_url}/{connection.meta_user_id}/permissions",
