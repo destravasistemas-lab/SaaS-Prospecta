@@ -22,6 +22,7 @@ interface Schedule {
   id: string
   ig_user_id: string
   media_type: string
+  post_type?: 'FEED' | 'STORY'
   media_url: string
   caption: string | null
   hashtags: string | null
@@ -90,6 +91,8 @@ export default function PublicarInstagram() {
   const [igUserId, setIgUserId] = useState('')
   const [mediaUrl, setMediaUrl] = useState('')
   const [mediaType, setMediaType] = useState('IMAGE')
+  const [postType, setPostType] = useState<'FEED' | 'STORY'>('FEED')
+  const isStory = postType === 'STORY'
   const [caption, setCaption] = useState('')
   const [hashtags, setHashtags] = useState('')
   const [scheduledFor, setScheduledFor] = useState('')
@@ -168,7 +171,7 @@ export default function PublicarInstagram() {
   }
 
   function automationPayload() {
-    if (!autoEnabled || !autoKeyword.trim()) return {}
+    if (isStory || !autoEnabled || !autoKeyword.trim()) return {}
     return {
       automation_keyword: autoKeyword.trim(),
       automation_comment_reply: autoCommentReply.trim() || null,
@@ -191,8 +194,9 @@ export default function PublicarInstagram() {
         ig_user_id: igUserId,
         media_url: mediaUrl,
         media_type: mediaType,
-        caption,
-        hashtags,
+        post_type: postType,
+        caption: isStory ? '' : caption,
+        hashtags: isStory ? '' : hashtags,
         ...automationPayload(),
       })
       setSuccess(t(`Publicado com sucesso! ID: ${res.data.media_id}`, `Published successfully! ID: ${res.data.media_id}`))
@@ -213,8 +217,9 @@ export default function PublicarInstagram() {
         ig_user_id: igUserId,
         media_url: mediaUrl,
         media_type: mediaType,
-        caption,
-        hashtags,
+        post_type: postType,
+        caption: isStory ? '' : caption,
+        hashtags: isStory ? '' : hashtags,
         scheduled_for: new Date(scheduledFor).toISOString(),
         ...automationPayload(),
       })
@@ -372,13 +377,32 @@ export default function PublicarInstagram() {
         <div className="grid xl:grid-cols-2 gap-6 items-start">
           {/* ---------- Coluna 1: publicar / agendar post (com automação inline do post) ---------- */}
           <div className="bg-card rounded-xl border border-white/[0.06] p-6">
-            <h3 className="text-ink font-semibold text-sm mb-4 flex items-center gap-2"><Send size={15} className="text-indigo-400" /> {t('Publicar ou agendar post', 'Publish or schedule a post')}</h3>
+            <h3 className="text-ink font-semibold text-sm mb-4 flex items-center gap-2"><Send size={15} className="text-indigo-400" /> {isStory ? t('Publicar ou agendar story', 'Publish or schedule a story') : t('Publicar ou agendar post', 'Publish or schedule a post')}</h3>
+            <div className="mb-4">
+              <label className="block text-ink-4 text-xs font-medium mb-1">{t('Onde publicar', 'Where to publish')}</label>
+              <div className="grid grid-cols-2 gap-2">
+                {(['FEED', 'STORY'] as const).map((pt) => (
+                  <button key={pt} type="button" onClick={() => { setPostType(pt); if (pt === 'STORY') setAutoEnabled(false) }}
+                    className={`px-3 py-2 rounded-lg border text-sm font-medium transition-colors ${postType === pt ? 'border-indigo-500/60 bg-indigo-500/15 text-white' : 'border-white/[0.08] bg-field text-ink-3 hover:text-ink'}`}>
+                    {pt === 'FEED' ? t('Feed (post ou reels)', 'Feed (post or reel)') : 'Story'}
+                  </button>
+                ))}
+              </div>
+              {isStory && (
+                <p className="mt-2 text-[11px] text-amber-200/90 bg-amber-500/[0.07] border border-amber-400/20 rounded-lg px-3 py-2">
+                  {t(
+                    'Story sai do jeito que você enviar: a Meta não deixa colocar figurinha, link, enquete, música nem texto pela API, então a arte já precisa vir pronta. Use formato vertical (9:16); vídeo de até 60 segundos. Some depois de 24 horas.',
+                    "The story goes out exactly as uploaded: Meta doesn't allow stickers, links, polls, music or text through the API, so the artwork must be ready. Use vertical format (9:16); video up to 60 seconds. It disappears after 24 hours.",
+                  )}
+                </p>
+              )}
+            </div>
             <div className="mb-4">
               <label className="block text-ink-4 text-xs font-medium mb-1">{t('Tipo de Mídia', 'Media Type')}</label>
               <select value={mediaType} onChange={e => setMediaType(e.target.value)}
                 className="w-full bg-field border border-white/[0.08] rounded-lg px-3 py-2 text-sm text-ink">
                 <option value="IMAGE">{t('Imagem', 'Image')}</option>
-                <option value="VIDEO">{t('Vídeo / Reel', 'Video / Reel')}</option>
+                <option value="VIDEO">{isStory ? t('Vídeo', 'Video') : t('Vídeo / Reel', 'Video / Reel')}</option>
               </select>
             </div>
             <div className="mb-4">
@@ -407,6 +431,7 @@ export default function PublicarInstagram() {
                 placeholder={t('https://exemplo.com/imagem.jpg', 'https://example.com/image.jpg')}
                 className="w-full mt-1 bg-field border border-white/[0.08] rounded-lg px-3 py-2 text-sm text-ink placeholder-ink-5" />
             </div>
+            {!isStory && (<>
             <div className="mb-4">
               <label className="block text-ink-4 text-xs font-medium mb-1">{t('Legenda', 'Caption')}</label>
               <textarea value={caption} onChange={e => setCaption(e.target.value)} rows={3}
@@ -480,6 +505,7 @@ export default function PublicarInstagram() {
                 </div>
               )}
             </div>
+            </>)}
 
             <div className="mb-4">
               <label className="block text-ink-4 text-xs font-medium mb-1">{t(`Agendar para (opcional · até ${MAX_SCHEDULE_DAYS} dias)`, `Schedule for (optional · up to ${MAX_SCHEDULE_DAYS} days)`)}</label>
@@ -562,12 +588,13 @@ export default function PublicarInstagram() {
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 mb-1">
                         <span className="text-xs font-medium px-2 py-0.5 rounded bg-white/[0.04] text-ink-4">{s.media_type}</span>
+                        {s.post_type === 'STORY' && <span className="text-xs font-medium px-2 py-0.5 rounded bg-fuchsia-500/15 text-fuchsia-300">Story</span>}
                         <span className={`text-xs font-medium ${statusLabel[s.status]?.color || 'text-ink-4'}`}>
                           {statusLabel[s.status]?.label || s.status}
                         </span>
                         {s.media_id_response && <span className="text-xs text-ink-5">ID: {s.media_id_response}</span>}
                       </div>
-                      <p className="text-ink text-sm truncate">{s.caption || t('Sem legenda', 'No caption')}</p>
+                      <p className="text-ink text-sm truncate">{s.post_type === 'STORY' ? t('Story (sem legenda)', 'Story (no caption)') : s.caption || t('Sem legenda', 'No caption')}</p>
                       {s.hashtags && <p className="text-ink-4 text-xs truncate mt-0.5">{s.hashtags}</p>}
                       <div className="flex gap-4 mt-2 text-xs text-ink-5">
                         <span>{t('Agendado', 'Scheduled')}: {new Date(s.scheduled_for).toLocaleString(locale)}</span>

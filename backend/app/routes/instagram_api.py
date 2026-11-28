@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import uuid
 from pathlib import Path
@@ -27,7 +28,7 @@ from app.schemas.schedule import (
     InstagramMediaResponse, InstagramInsightsResponse,
 )
 from app.services.instagram_service import (
-    publish_image_post, publish_video_post, list_media,
+    publish_to_instagram, list_media,
     TokenExpiredError,
 )
 from app.services.meta_token_service import decrypt_token
@@ -105,6 +106,24 @@ _MAX_IMAGE = 8 * 1024 * 1024
 _MAX_VIDEO = 50 * 1024 * 1024
 
 
+def _to_jpeg(content: bytes) -> bytes:
+    """A Meta só publica imagem em JPEG: PNG e WebP viram JPEG (transparência sobre fundo branco)."""
+    import io
+    from PIL import Image, ImageOps
+
+    with Image.open(io.BytesIO(content)) as src:
+        img = ImageOps.exif_transpose(src)
+        if img.mode in ("RGBA", "LA", "P"):
+            rgba = img.convert("RGBA")
+            img = Image.new("RGB", rgba.size, (255, 255, 255))
+            img.paste(rgba, mask=rgba.getchannel("A"))
+        else:
+            img = img.convert("RGB")
+        out = io.BytesIO()
+        img.save(out, "JPEG", quality=92, optimize=True)
+        return out.getvalue()
+
+
 @router.post("/upload-media")
 async def upload_media_for_post(
     file: UploadFile = File(...),
@@ -126,6 +145,12 @@ async def upload_media_for_post(
     content = await file.read()
     if len(content) > limit:
         raise HTTPException(413, f"Arquivo excede o limite de {limit // (1024 * 1024)} MB.")
+    if mime in ("image/png", "image/webp"):
+        try:
+            content = await asyncio.to_thread(_to_jpeg, content)
+        except Exception:
+            raise HTTPException(415, "Não foi possível ler a imagem. Envie um JPEG, PNG ou WebP válido.")
+        mime, ext = "image/jpeg", ".jpg"
     await post_media.check_storage(db, current_user.tenant_id, len(content))
 
     # Nome imprevisível (uuid) — a URL é pública, então não deve ser adivinhável
@@ -169,6 +194,7 @@ async def publish_media(
     current_user: User = Depends(get_current_user),
 ):
     conn, token, ig_id = await _get_ig_connection(db, current_user, body.ig_user_id)
+    _check_story(body)
     if body.automation_keyword:
         await post_media.check_automations(db, current_user.tenant_id)
 
@@ -177,10 +203,8 @@ async def publish_media(
         caption += f"\n\n{body.hashtags}"
 
     try:
-        if body.media_type.upper() == "VIDEO":
-            result = await publish_video_post(token, ig_id, body.media_url, caption)
-        else:
-            result = await publish_image_post(token, ig_id, body.media_url, caption)
+        result = await publish_to_instagram(token, ig_id, body.media_url, body.media_type, caption,
+                                            post_type=body.post_type)
 
         media_id = result.get("id")
         logger.info("Published media %s for account %s", media_id, current_user.tenant_id)
@@ -215,6 +239,14 @@ async def publish_media(
 # ---------------------------------------------------------------------------
 # Schedule a post
 # ---------------------------------------------------------------------------
+
+def _check_story(body) -> None:
+    if body.post_type == "STORY" and body.automation_keyword:
+        raise HTTPException(422, t(
+            "Story não tem comentários: a automação de comentário vale só para post e reels.",
+            "Stories have no comments: comment automation only works on posts and reels.",
+        ))
+
 
 def _check_when(scheduled_for: datetime) -> None:
     now = datetime.now(timezone.utc)
@@ -251,6 +283,7 @@ async def create_schedule(
         scheduled_for = scheduled_for.replace(tzinfo=timezone.utc)
 
     _check_when(scheduled_for)
+    _check_story(body)
     await post_media.check_queue(db, current_user.tenant_id)
     if body.automation_keyword:
         await post_media.check_automations(db, current_user.tenant_id)
@@ -259,6 +292,7 @@ async def create_schedule(
         account_id=current_user.tenant_id,
         ig_user_id=ig_id,
         media_type=body.media_type.upper(),
+        post_type=body.post_type,
         media_url=body.media_url,
         caption=body.caption,
         hashtags=body.hashtags,
@@ -400,10 +434,8 @@ async def publish_scheduled_now(
         caption += f"\n\n{schedule.hashtags}"
 
     try:
-        if schedule.media_type == "VIDEO":
-            result = await publish_video_post(token, ig_id, schedule.media_url, caption)
-        else:
-            result = await publish_image_post(token, ig_id, schedule.media_url, caption)
+        result = await publish_to_instagram(token, ig_id, schedule.media_url, schedule.media_type, caption,
+                                            post_type=schedule.post_type or "FEED")
 
         media_id = result.get("id")
         schedule.status = "published"

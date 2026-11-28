@@ -1,5 +1,5 @@
 from pydantic import BaseModel
-from typing import Optional
+from typing import Literal, Optional
 from datetime import datetime
 
 
@@ -15,6 +15,7 @@ class ScheduleCreate(PostAutomationFields):
     ig_user_id: str
     media_url: str
     media_type: str = "IMAGE"
+    post_type: Literal["FEED", "STORY"] = "FEED"
     caption: Optional[str] = None
     hashtags: Optional[str] = None
     thumbnail_url: Optional[str] = None
@@ -33,6 +34,7 @@ class ScheduleResponse(BaseModel):
     account_id: str
     ig_user_id: str
     media_type: str
+    post_type: str = "FEED"
     media_url: str
     caption: Optional[str] = None
     hashtags: Optional[str] = None
@@ -56,6 +58,7 @@ class PublishMediaRequest(PostAutomationFields):
     ig_user_id: str
     media_url: str
     media_type: str = "IMAGE"
+    post_type: Literal["FEED", "STORY"] = "FEED"
     caption: Optional[str] = None
     hashtags: Optional[str] = None
     thumbnail_url: Optional[str] = None

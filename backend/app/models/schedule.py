@@ -17,6 +17,8 @@ class PostSchedule(Base):
     ig_user_id: Mapped[str] = mapped_column(String(100), nullable=False)
 
     media_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    # FEED (post ou reels) ou STORY
+    post_type: Mapped[str] = mapped_column(String(10), nullable=False, default="FEED")
     media_url: Mapped[str] = mapped_column(Text, nullable=False)
     caption: Mapped[str | None] = mapped_column(Text, nullable=True)
     hashtags: Mapped[str | None] = mapped_column(Text, nullable=True)

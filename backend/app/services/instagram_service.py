@@ -268,6 +268,34 @@ async def publish_video_post(
     return await _publish_container(token, ig_user_id, container_id)
 
 
+async def publish_story(token: str, ig_user_id: str, media_url: str, *, video: bool) -> dict:
+    """Story de foto ou vídeo. Story não tem legenda, e a API não põe figurinha, link nem texto."""
+    container = await _request(
+        "POST",
+        f"{settings.ig_graph_url}/{ig_user_id}/media",
+        params={"access_token": token},
+        json={"media_type": "STORIES", ("video_url" if video else "image_url"): media_url},
+    )
+    container_id = container.get("id")
+    if not container_id:
+        err = container.get("error", {})
+        raise ValueError(err.get("message") or f"Falha ao criar o container do story: {container}")
+
+    await _wait_for_container(token, container_id, max_tries=10, delay=5 if video else 2)
+    return await _publish_container(token, ig_user_id, container_id)
+
+
+async def publish_to_instagram(token: str, ig_user_id: str, media_url: str, media_type: str,
+                               caption: str = "", *, post_type: str = "FEED") -> dict:
+    """Post de imagem, reels ou story, conforme o tipo de mídia e onde publicar."""
+    video = (media_type or "").upper() == "VIDEO"
+    if post_type == "STORY":
+        return await publish_story(token, ig_user_id, media_url, video=video)
+    if video:
+        return await publish_video_post(token, ig_user_id, media_url, caption)
+    return await publish_image_post(token, ig_user_id, media_url, caption)
+
+
 # ---------------------------------------------------------------------------
 # Media listing
 # ---------------------------------------------------------------------------

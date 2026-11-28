@@ -8,7 +8,7 @@ from app.core.database import async_session
 from app.core.config import settings
 from app.models.schedule import PostSchedule
 from app.models.meta_connection import MetaConnection, PROVIDER_INSTAGRAM, STATUS_ACTIVE
-from app.services.instagram_service import publish_image_post, publish_video_post, TokenExpiredError
+from app.services.instagram_service import publish_to_instagram, TokenExpiredError
 from app.services.meta_token_service import decrypt_token
 
 logger = logging.getLogger(__name__)
@@ -97,10 +97,8 @@ async def _publish_scheduled_post(schedule_id: str, session_factory=async_sessio
             if schedule.hashtags:
                 caption += f"\n\n{schedule.hashtags}"
 
-            if schedule.media_type == "VIDEO":
-                result = await publish_video_post(token, ig_id, schedule.media_url, caption)
-            else:
-                result = await publish_image_post(token, ig_id, schedule.media_url, caption)
+            result = await publish_to_instagram(token, ig_id, schedule.media_url, schedule.media_type,
+                                                caption, post_type=schedule.post_type or "FEED")
         except TokenExpiredError as e:
             schedule.status = "failed"
             schedule.error_message = f"Token expirado: {e}"

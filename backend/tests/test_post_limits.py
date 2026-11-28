@@ -48,7 +48,7 @@ async def _due_post(keyword=None):
 async def test_scheduled_post_is_published_once_and_its_media_released():
     account_id, post_id, url = await _due_post(keyword="EUQUERO")
     pub = AsyncMock(return_value={"id": f"MEDIA_{uuid.uuid4().hex[:6]}"})
-    with patch.object(scheduler, "publish_image_post", pub):
+    with patch("app.services.instagram_service.publish_image_post", pub):
         for _ in range(3):
             await scheduler.run_due_posts(TestSession)
     assert pub.await_count == 1
@@ -65,7 +65,7 @@ async def test_scheduled_post_is_published_once_and_its_media_released():
 async def test_failed_publish_retries_later_then_gives_up():
     _, post_id, _ = await _due_post()
     pub = AsyncMock(side_effect=RuntimeError("Meta fora do ar"))
-    with patch.object(scheduler, "publish_image_post", pub):
+    with patch("app.services.instagram_service.publish_image_post", pub):
         await scheduler.run_due_posts(TestSession)
         await scheduler.run_due_posts(TestSession)  # ainda não venceu de novo
         assert pub.await_count == 1
@@ -90,7 +90,7 @@ async def test_post_stuck_while_publishing_is_not_republished():
         post.updated_at = datetime.now(timezone.utc) - timedelta(minutes=30)
         await db.commit()
     pub = AsyncMock(return_value={"id": "X"})
-    with patch.object(scheduler, "publish_image_post", pub):
+    with patch("app.services.instagram_service.publish_image_post", pub):
         await scheduler.run_due_posts(TestSession)
     pub.assert_not_awaited()
     async with TestSession() as db:
@@ -106,7 +106,7 @@ async def test_post_many_hours_late_asks_before_publishing():
         post.scheduled_for = datetime.now(timezone.utc) - timedelta(days=2)
         await db.commit()
     pub = AsyncMock(return_value={"id": "X"})
-    with patch.object(scheduler, "publish_image_post", pub):
+    with patch("app.services.instagram_service.publish_image_post", pub):
         await scheduler.run_due_posts(TestSession)
     pub.assert_not_awaited()
     async with TestSession() as db:
@@ -175,7 +175,7 @@ async def test_publish_now_twice_publishes_once(client, make_user, db_session):
                         scheduled_for=datetime.now(timezone.utc) + timedelta(hours=2), status="scheduled")
     db_session.add(post)
     await db_session.flush()
-    with patch("app.routes.instagram_api.publish_image_post", new_callable=AsyncMock, return_value={"id": "M1"}) as pub:
+    with patch("app.services.instagram_service.publish_image_post", new_callable=AsyncMock, return_value={"id": "M1"}) as pub:
         r1 = await client.post(f"/api/v1/instagram/schedule/{post.id}/publish-now", headers=headers)
         r2 = await client.post(f"/api/v1/instagram/schedule/{post.id}/publish-now", headers=headers)
     assert r1.status_code == 200 and r2.status_code == 409

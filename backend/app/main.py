@@ -140,6 +140,7 @@ _MIGRATIONS = [
     "CREATE INDEX IF NOT EXISTS ix_accounts_asaas_subscription_id ON accounts (asaas_subscription_id)",
     "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS ai_extra_tokens BIGINT NOT NULL DEFAULT 0",
     "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS pix_auto_id VARCHAR(64)",
+    "ALTER TABLE post_schedules ADD COLUMN IF NOT EXISTS post_type VARCHAR(10) NOT NULL DEFAULT 'FEED'",
     "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS pix_auto_status VARCHAR(20)",
     # IA da plataforma: quem já tinha chave própria continua usando a dela
     "ALTER TABLE ai_configs ADD COLUMN IF NOT EXISTS use_own_key BOOLEAN",
