@@ -210,7 +210,7 @@ async def test_super_admin_courtesy_trial_and_plans(client, db_session, make_use
 
 
 @pytest.mark.asyncio
-async def test_plan_limits_apply_only_when_enforced(client, db_session, make_user, monkeypatch):
+async def test_user_seats_always_apply_and_modules_only_when_enforced(client, db_session, make_user, monkeypatch):
     await seed_plans(db_session)
     tid, headers = await make_user()
     acc = await db_session.get(Account, tid)
@@ -221,12 +221,14 @@ async def test_plan_limits_apply_only_when_enforced(client, db_session, make_use
     new_user = {"username": f"{uuid.uuid4()}@t.com", "password": "senha123", "full_name": "A", "role": "agent"}
 
     assert (await client.post("/api/v1/auth/users", json=new_user, headers=headers)).status_code == 201
+    # Vagas de usuário são o que foi vendido: valem mesmo com a cobrança desligada
+    r = await client.post("/api/v1/auth/users", json={**new_user, "username": f"{uuid.uuid4()}@t.com"}, headers=headers)
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "plan_limit"
+    assert (await client.get("/api/v1/auth/users/seats", headers=headers)).json() == {"used": 2, "limit": 2}
     me = (await client.get("/api/v1/auth/me", headers=headers)).json()
     assert "ads" in me["modules"]
 
     monkeypatch.setattr(settings, "billing_enforced", True)
-    r = await client.post("/api/v1/auth/users", json={**new_user, "username": f"{uuid.uuid4()}@t.com"}, headers=headers)
-    assert r.status_code == 403 and r.json()["detail"]["code"] == "plan_limit"
     me = (await client.get("/api/v1/auth/me", headers=headers)).json()
     assert "ads" not in me["modules"] and "whatsapp" in me["modules"]
     assert (await client.get("/api/v1/marketing/campaigns", headers=headers)).status_code == 403

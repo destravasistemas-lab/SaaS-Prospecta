@@ -19,6 +19,7 @@ export interface Plan {
   highlight: boolean
   ai_conversations: number | null
   tokens_per_conversation: number
+  audience?: 'company' | 'sub_account'
 }
 
 interface Pending {
@@ -57,8 +58,9 @@ export function planFeatures(t: T, fmt: ReturnType<typeof makeFormat>, p: Plan):
   out.push(users == null ? t('Usuários ilimitados', 'Unlimited users')
     : users === 1 ? t('1 usuário', '1 user') : t(`Até ${users} usuários`, `Up to ${users} users`))
   const clients = p.limits.clients
-  if (clients == null) out.push(t('Empresas clientes ilimitadas', 'Unlimited client companies'))
-  else if (clients > 0) out.push(t(`Até ${clients} empresas clientes`, `Up to ${clients} client companies`))
+  if (p.audience === 'sub_account') { /* subconta não tem subcontas */ }
+  else if (clients == null) out.push(t('Empresas clientes ilimitadas', 'Unlimited client companies'))
+  else if (clients > 0) out.push(t(`Até ${clients} subcontas (cada uma com plano próprio)`, `Up to ${clients} sub-accounts (each with its own plan)`))
   if (p.modules.includes('whatsapp')) out.push(t('WhatsApp: atendimento, disparos, follow-ups e ligações', 'WhatsApp: inbox, broadcasts, follow-ups and calls'))
   if (p.modules.includes('instagram')) {
     out.push(t('Instagram: Direct, comentários e posts', 'Instagram: Direct, comments and posts'))

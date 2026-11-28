@@ -381,8 +381,9 @@ async def handle_asaas_webhook(
         # Verify Asaas webhook signature
         asaas_token = request.headers.get("asaas-access-token", "")
         if not asaas_service.verify_webhook_signature(asaas_token):
-            logger.warning("Asaas webhook signature inválida")
-            return {"status": "ok"}
+            # Erro visível: o Asaas mostra a falha no painel em vez de dar o aviso como entregue
+            logger.error("Webhook do Asaas com token inválido: confira o token no Asaas e o ASAAS_WEBHOOK_TOKEN")
+            raise HTTPException(status_code=401, detail="Token inválido.")
 
         event = data.get("event")
         if event and event.startswith("PIX_AUTOMATIC_RECURRING_"):
@@ -397,7 +398,23 @@ async def handle_asaas_webhook(
         if not payment_id:
             logger.warning("Webhook sem payment_id, ignorando")
             return {"status": "ok"}
+
+        # Histórico de pagamentos do super admin (toda cobrança, conhecida ou não)
+        owner, kind = await billing.payment_owner(db, payment_data)
+        await billing.record_payment(db, payment_data, event=event, account_id=owner, kind=kind)
         
+        # Subconta paga pela agência: o primeiro pagamento cria a subconta
+        sub_id = payment_data.get("subscription")
+        if sub_id and event in ("PAYMENT_CONFIRMED", "PAYMENT_RECEIVED"):
+            from app.services import sub_accounts
+            order = await sub_accounts.pending_order_for_subscription(db, sub_id)
+            if order is not None and order.status == sub_accounts.PENDING:
+                child = await sub_accounts.fulfill_order(db, order, payment_data)
+                if child is not None:
+                    await billing.record_payment(db, payment_data, event=event, account_id=child.id, kind="sub_account")
+                await db.commit()
+                return {"status": "ok"}
+
         # Pacote extra de atendimentos com IA
         pack = (await db.execute(
             select(AIPackPurchase).where(AIPackPurchase.asaas_payment_id == payment_id)
@@ -497,10 +514,12 @@ async def handle_asaas_webhook(
         await db.commit()
         return {"status": "ok"}
         
-    except Exception as e:
-        logger.error(f"Erro ao processar webhook Asaas: {e}")
-        # Não revela detalhes do erro em webhook
-        return {"status": "error"}
+    except HTTPException:
+        raise
+    except Exception:
+        # 500 faz o Asaas reenviar o aviso; com 200 o pagamento se perdia sem ninguém ver
+        logger.exception("Erro ao processar webhook do Asaas")
+        raise HTTPException(status_code=500, detail="Erro ao processar.")
 
 
 @router.post("/upgrade")

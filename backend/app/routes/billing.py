@@ -40,6 +40,7 @@ class PlanOut(BaseModel):
     # Franquia de IA convertida em atendimentos (média configurada em AI_TOKENS_PER_CONVERSATION)
     ai_conversations: int | None = None
     tokens_per_conversation: int = 0
+    audience: str = "company"
 
 
 def plan_out(p: Plan) -> PlanOut:
@@ -47,17 +48,21 @@ def plan_out(p: Plan) -> PlanOut:
     return PlanOut(code=p.code, name=p.name, description=p.description, price_cents=p.price_cents,
                    limits=limits, modules=p.modules or [], extras=p.extras or [], highlight=p.highlight,
                    ai_conversations=ai_platform.tokens_to_conversations(limits.get("ai_tokens")),
-                   tokens_per_conversation=settings.ai_tokens_per_conversation)
+                   tokens_per_conversation=settings.ai_tokens_per_conversation,
+                   audience=p.audience or "company")
 
 
 @router.get("/plans", response_model=list[PlanOut])
 async def list_plans(db: AsyncSession = Depends(get_db)):
     """Planos à venda (público: aparece também na página de preços)."""
-    rows = (await db.execute(select(Plan).where(Plan.active.is_(True)).order_by(Plan.sort, Plan.price_cents))).scalars().all()
+    rows = (await db.execute(
+        select(Plan).where(Plan.active.is_(True), Plan.audience == billing.AUDIENCE_COMPANY)
+        .order_by(Plan.sort, Plan.price_cents)
+    )).scalars().all()
     return [plan_out(p) for p in rows]
 
 
-async def _pending_payment(acc) -> dict | None:
+async def _pending_payment(acc, db: AsyncSession) -> dict | None:
     """Cobrança em aberto (Pix + link da fatura). Confere no Asaas se já foi paga."""
     if not acc or not acc.pending_payment_id or not settings.asaas_api_key:
         return None
@@ -66,6 +71,7 @@ async def _pending_payment(acc) -> dict | None:
     except Exception as exc:
         logger.warning("Cobrança %s indisponível no Asaas: %s", acc.pending_payment_id, exc)
         return None
+    await billing.record_payment(db, payment, account_id=acc.id, kind="subscription")
     if payment.get("status") in ("RECEIVED", "CONFIRMED", "RECEIVED_IN_CASH"):
         billing.apply_paid(acc, payment.get("dueDate"), payment.get("id"))
         return None
@@ -131,14 +137,14 @@ async def billing_status(
 ):
     acc = await billing.billing_account(db, current_user.tenant_id)
     await _sync_pix_automatic(acc)
-    pending = await _pending_payment(acc)
+    pending = await _pending_payment(acc, db)
     await db.flush()
     access = billing.compute_access(acc) if acc else billing.Access(billing.STATUS_UNMANAGED, True, None, None)
     plan = await db.get(Plan, acc.billing_plan) if acc and acc.billing_plan else None
     return {
         **billing.summary(access, acc, plan),
         "pending": pending,
-        "is_child": bool(acc and acc.id != current_user.tenant_id),
+        "is_child": bool(acc and acc.id != current_user.tenant_id) or await _is_sub_account(db, current_user.tenant_id),
         "trial_days": settings.billing_trial_days,
         "payments_ready": bool(settings.asaas_api_key),
         "pix_automatic": acc.pix_auto_status if acc and acc.asaas_subscription_id else None,
@@ -156,6 +162,17 @@ def _require_owner(current_user: User) -> None:
         raise HTTPException(403, t("Só um admin da conta pode mudar o plano.", "Only an account admin can change the plan."))
 
 
+async def _is_sub_account(db: AsyncSession, tenant_id: str) -> bool:
+    from app.models.account import Account
+    tenant = await db.get(Account, tenant_id)
+    return bool(tenant and tenant.plan_type == "dependente")
+
+
+async def _paid_by_agency(db: AsyncSession, tenant_id: str, acc) -> None:
+    if acc is None or acc.id != tenant_id or await _is_sub_account(db, tenant_id):
+        raise HTTPException(400, t("A assinatura desta empresa é feita pela agência.", "This company's subscription is handled by the agency."))
+
+
 @router.post("/subscribe")
 async def subscribe(
     body: SubscribeIn,
@@ -165,12 +182,11 @@ async def subscribe(
     """Assina (ou troca) o plano. A primeira cobrança vence hoje, ou no fim do período já pago."""
     _require_owner(current_user)
     acc = await billing.billing_account(db, current_user.tenant_id)
-    if acc is None or acc.id != current_user.tenant_id:
-        raise HTTPException(400, t("A assinatura desta empresa é feita pela agência.", "This company's subscription is handled by the agency."))
+    await _paid_by_agency(db, current_user.tenant_id, acc)
     if not settings.asaas_api_key:
         raise HTTPException(503, t("O pagamento ainda não está configurado. Fale com o suporte.", "Payments are not set up yet. Contact support."))
     plan = await db.get(Plan, body.plan)
-    if plan is None or not plan.active:
+    if plan is None or not plan.active or plan.audience != billing.AUDIENCE_COMPANY:
         raise HTTPException(404, t("Plano não encontrado.", "Plan not found."))
     document = re.sub(r"\D", "", body.document)
     if len(document) not in (11, 14):
@@ -224,7 +240,8 @@ async def cancel(
     """Cancela a renovação. O acesso continua até o fim do período pago."""
     _require_owner(current_user)
     acc = await billing.billing_account(db, current_user.tenant_id)
-    if acc is None or acc.id != current_user.tenant_id or not acc.asaas_subscription_id:
+    await _paid_by_agency(db, current_user.tenant_id, acc)
+    if not acc.asaas_subscription_id:
         raise HTTPException(400, t("Não há assinatura ativa para cancelar.", "There is no active subscription to cancel."))
     try:
         await asaas_service.cancel_subscription(acc.asaas_subscription_id)
@@ -284,6 +301,7 @@ async def ai_pack_status(
         if purchase and purchase.asaas_payment_id and settings.asaas_api_key:
             try:
                 payment = await asaas_service.get_payment(purchase.asaas_payment_id)
+                await billing.record_payment(db, payment, account_id=acc.id, kind="ai_pack")
                 if payment.get("status") in ("RECEIVED", "CONFIRMED", "RECEIVED_IN_CASH"):
                     await mark_pack_paid(db, purchase)
                 elif payment.get("status") in ("REFUNDED", "DELETED"):
@@ -312,8 +330,7 @@ async def buy_ai_pack(
     """Gera o Pix de um pacote extra de atendimentos com IA."""
     _require_owner(current_user)
     acc = await billing.billing_account(db, current_user.tenant_id)
-    if acc is None or acc.id != current_user.tenant_id:
-        raise HTTPException(400, t("A assinatura desta empresa é feita pela agência.", "This company's subscription is handled by the agency."))
+    await _paid_by_agency(db, current_user.tenant_id, acc)
     if not settings.asaas_api_key:
         raise HTTPException(503, t("O pagamento ainda não está configurado. Fale com o suporte.", "Payments are not set up yet. Contact support."))
     info = _pack_info()
@@ -337,5 +354,6 @@ async def buy_ai_pack(
         raise HTTPException(502, t("Não foi possível gerar a cobrança agora. Tente de novo em instantes.", "Could not create the charge right now. Try again shortly."))
     db.add(AIPackPurchase(account_id=acc.id, tokens=info["tokens"], amount=info["price_cents"] / 100,
                           asaas_payment_id=payment.get("id")))
+    await billing.record_payment(db, payment, account_id=acc.id, kind="ai_pack")
     await db.flush()
     return await ai_pack_status(current_user, db)

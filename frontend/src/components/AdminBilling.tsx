@@ -142,7 +142,7 @@ export function PlansEditor({ plans, reload }: { plans: AdminPlan[]; reload: () 
       await api.put(`/admin/plans/${code}`, {
         name: d.name, description: d.description, price_cents: Math.round(parseAmount(d.priceText) * 100),
         limits: d.limits, modules: d.modules, extras: d.extrasText.split('\n'), highlight: d.highlight,
-        active: d.active, sort: d.sort,
+        active: d.active, sort: d.sort, audience: d.audience ?? 'company',
       })
       reload()
     } catch (e) {
@@ -169,6 +169,11 @@ export function PlansEditor({ plans, reload }: { plans: AdminPlan[]; reload: () 
           <div className="flex flex-wrap items-center gap-2">
             <input value={d.name} onChange={(e) => set(d.code, { name: e.target.value })} className={`${input} font-semibold w-44`} />
             <span className="text-[11px] text-ink-5">{d.code}</span>
+            <select value={d.audience ?? 'company'} onChange={(e) => set(d.code, { audience: e.target.value as 'company' | 'sub_account' })}
+              className={`${input} !py-1 text-xs`}>
+              <option value="company">{t('Plano de empresa', 'Company plan')}</option>
+              <option value="sub_account">{t('Plano de subconta (agência)', 'Sub-account plan (agency)')}</option>
+            </select>
             <span className="flex-1" />
             <label className="flex items-center gap-1.5 text-xs text-ink-3"><input type="checkbox" checked={d.highlight} onChange={(e) => set(d.code, { highlight: e.target.checked })} className="accent-violet-500" />{t('Destaque', 'Highlight')}</label>
             <label className="flex items-center gap-1.5 text-xs text-ink-3"><input type="checkbox" checked={d.active} onChange={(e) => set(d.code, { active: e.target.checked })} className="accent-violet-500" />{t('À venda', 'On sale')}</label>
@@ -177,7 +182,7 @@ export function PlansEditor({ plans, reload }: { plans: AdminPlan[]; reload: () 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <label className="text-[11px] text-ink-4">{t('Preço por mês (R$)', 'Price per month (R$)')}<input value={d.priceText} onChange={(e) => set(d.code, { priceText: e.target.value })} className={`${input} block mt-1 w-full`} /></label>
             <label className="text-[11px] text-ink-4">{t('Usuários', 'Users')}<input type="number" min={0} value={d.limits.users ?? ''} onChange={(e) => setLimit(d.code, 'users', e.target.value)} className={`${input} block mt-1 w-full`} /></label>
-            <label className="text-[11px] text-ink-4">{t('Empresas clientes', 'Client companies')}<input type="number" min={0} value={d.limits.clients ?? ''} onChange={(e) => setLimit(d.code, 'clients', e.target.value)} className={`${input} block mt-1 w-full`} /></label>
+            <label className="text-[11px] text-ink-4">{t('Subcontas da agência', 'Agency sub-accounts')}<input type="number" min={0} value={d.limits.clients ?? ''} onChange={(e) => setLimit(d.code, 'clients', e.target.value)} className={`${input} block mt-1 w-full`} /></label>
             <label className="text-[11px] text-ink-4">{t('IA (atendimentos/mês)', 'AI (conversations/month)')}<input type="number" min={0} step={50} value={d.limits.ai_tokens == null ? '' : Math.round(d.limits.ai_tokens / perConv(d.code))} onChange={(e) => setLimit(d.code, 'ai_tokens', e.target.value)} className={`${input} block mt-1 w-full`} /></label>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -291,6 +296,187 @@ export function AIUsagePanel() {
         )}
       </div>
       <p className="text-[11px] text-ink-5">{t('O custo é estimado com os preços configurados no servidor (AI_PRICE_*, USD_BRL). Confira a fatura do Google Cloud.', 'Cost is estimated with the prices configured on the server (AI_PRICE_*, USD_BRL). Check your Google Cloud invoice.')}</p>
+    </div>
+  )
+}
+
+interface PaymentItem {
+  id: string
+  asaas_payment_id: string
+  account_id: string | null
+  account_name: string | null
+  kind: 'subscription' | 'ai_pack' | 'other'
+  value: number | null
+  net_value: number | null
+  billing_type: string | null
+  status: string | null
+  due_date: string | null
+  paid_on: string | null
+  invoice_url: string | null
+}
+
+interface PaymentsData {
+  month: string
+  summary: { received_month: number; pending: number; overdue: number }
+  total: number
+  items: PaymentItem[]
+}
+
+type PaymentGroup = '' | 'paid' | 'pending' | 'overdue' | 'refunded' | 'canceled'
+
+const PAID = ['RECEIVED', 'CONFIRMED', 'RECEIVED_IN_CASH']
+
+/** Histórico de cobranças do Asaas: mensalidades, pacotes de IA e avulsas. */
+export function PaymentsPanel() {
+  const { t, locale } = useI18n()
+  const fmt = makeFormat(locale, 'BRL')
+  const [group, setGroup] = useState<PaymentGroup>('')
+  const [kind, setKind] = useState('')
+  const [data, setData] = useState<PaymentsData | null>(null)
+  const [items, setItems] = useState<PaymentItem[]>([])
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [syncing, setSyncing] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  async function load(offset = 0) {
+    const { data } = await api.get<PaymentsData>('/admin/payments', {
+      params: { status_group: group || undefined, kind: kind || undefined, offset, limit: 100 },
+    })
+    setData(data)
+    setItems((prev) => (offset ? [...prev, ...data.items] : data.items))
+  }
+
+  useEffect(() => {
+    setData(null)
+    load().catch((err) => setError(apiError(err, t('Erro ao carregar os pagamentos.', 'Failed to load payments.'))))
+  }, [group, kind])
+
+  async function sync() {
+    setSyncing(true); setError(null); setNotice(null)
+    try {
+      const { data: res } = await api.post<{ synced: number }>('/admin/payments/sync')
+      setNotice(t(`${res.synced} cobrança(s) conferida(s) no Asaas.`, `${res.synced} charge(s) checked in Asaas.`))
+      await load()
+    } catch (err) {
+      setError(apiError(err, t('Não foi possível buscar no Asaas.', 'Could not fetch from Asaas.')))
+    } finally { setSyncing(false) }
+  }
+
+  const day = (iso: string | null) => (iso ? new Date(`${iso}T12:00:00`).toLocaleDateString(locale) : '—')
+  const monthName = data ? new Date(`${data.month}T12:00:00`).toLocaleDateString(locale, { month: 'long' }) : ''
+  const statusOf = (s: string | null): [string, string] => {
+    if (s && PAID.includes(s)) return [t('Pago', 'Paid'), 'text-emerald-300 bg-emerald-500/10']
+    if (s === 'OVERDUE') return [t('Atrasado', 'Overdue'), 'text-red-300 bg-red-500/10']
+    if (s === 'PENDING') return [t('Pendente', 'Pending'), 'text-amber-200 bg-amber-500/10']
+    if (s === 'AWAITING_RISK_ANALYSIS') return [t('Em análise', 'Under review'), 'text-amber-200 bg-amber-500/10']
+    if (s === 'DELETED') return [t('Cancelado', 'Canceled'), 'text-ink-4 bg-white/[0.04]']
+    if (s?.startsWith('REFUND') || s?.startsWith('CHARGEBACK') || s === 'AWAITING_CHARGEBACK_REVERSAL')
+      return [t('Estornado', 'Refunded'), 'text-ink-3 bg-white/[0.06]']
+    return [s || '—', 'text-ink-4 bg-white/[0.04]']
+  }
+  const kindLabel: Record<string, string> = {
+    subscription: t('Mensalidade', 'Subscription'), ai_pack: t('Pacote de IA', 'AI pack'),
+    sub_account: t('Subconta', 'Sub-account'), other: t('Avulsa', 'One-off'),
+  }
+  const method: Record<string, string> = { PIX: 'Pix', BOLETO: t('Boleto', 'Bank slip'), CREDIT_CARD: t('Cartão', 'Card') }
+  const groups: [PaymentGroup, string][] = [
+    ['', t('Todas', 'All')], ['paid', t('Pagas', 'Paid')], ['pending', t('Pendentes', 'Pending')],
+    ['overdue', t('Atrasadas', 'Overdue')], ['refunded', t('Estornadas', 'Refunded')], ['canceled', t('Canceladas', 'Canceled')],
+  ]
+
+  return (
+    <div className="space-y-4">
+      {data && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          {([
+            [t(`Recebido em ${monthName}`, `Received in ${monthName}`), data.summary.received_month, 'text-emerald-300'],
+            [t('Em aberto', 'Open'), data.summary.pending, 'text-ink'],
+            [t('Atrasado', 'Overdue'), data.summary.overdue, data.summary.overdue ? 'text-red-300' : 'text-ink'],
+          ] as [string, number, string][]).map(([label, value, color]) => (
+            <div key={label} className="bg-card border border-line rounded-xl p-3">
+              <p className="text-[11px] text-ink-4">{label}</p>
+              <p className={`text-lg font-bold ${color}`}>{fmt.money(value)}</p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
+        {groups.map(([key, label]) => (
+          <button key={key || 'all'} onClick={() => setGroup(key)}
+            className={`px-3 py-1.5 rounded-lg text-xs border ${group === key ? 'border-violet-500/50 bg-violet-600/15 text-violet-200' : 'border-line text-ink-4 hover:text-ink'}`}>
+            {label}
+          </button>
+        ))}
+        <select value={kind} onChange={(e) => setKind(e.target.value)} className={`${input} !py-1.5 text-xs`}>
+          <option value="">{t('Todos os tipos', 'All types')}</option>
+          <option value="subscription">{kindLabel.subscription}</option>
+          <option value="sub_account">{kindLabel.sub_account}</option>
+          <option value="ai_pack">{kindLabel.ai_pack}</option>
+          <option value="other">{kindLabel.other}</option>
+        </select>
+        <button onClick={sync} disabled={syncing}
+          className="ml-auto px-3 py-1.5 rounded-lg text-xs font-semibold border border-violet-500/40 text-violet-200 hover:bg-violet-600/15 disabled:opacity-50">
+          {syncing ? t('Buscando…', 'Fetching…') : t('Buscar no Asaas', 'Fetch from Asaas')}
+        </button>
+      </div>
+      <p className="text-[11px] text-ink-4">
+        {t(
+          'Cada cobrança que o Asaas avisar aparece aqui sozinha. Para trazer as que já existiam antes, clique em Buscar no Asaas (só lê, não muda plano nem acesso de ninguém).',
+          'Every charge Asaas notifies shows up here by itself. To bring in older ones, click Fetch from Asaas (read-only: it does not change anyone’s plan or access).',
+        )}
+      </p>
+      {notice && <p className="text-xs text-emerald-300">{notice}</p>}
+      {error && <p className="text-xs text-red-300">{error}</p>}
+
+      {!data ? <p className="text-sm text-ink-4">{t('Carregando…', 'Loading…')}</p> : items.length === 0 ? (
+        <div className="bg-card border border-line rounded-xl p-8 text-center text-sm text-ink-4">{t('Nenhum pagamento encontrado.', 'No payments found.')}</div>
+      ) : (
+        <div className="bg-card border border-line rounded-xl overflow-x-auto">
+          <table className="w-full text-xs min-w-[640px]">
+            <thead>
+              <tr className="text-left text-ink-4 border-b border-line">
+                <th className="px-3 py-2 font-medium">{t('Data', 'Date')}</th>
+                <th className="px-3 py-2 font-medium">{t('Empresa', 'Company')}</th>
+                <th className="px-3 py-2 font-medium">{t('Tipo', 'Type')}</th>
+                <th className="px-3 py-2 font-medium text-right">{t('Valor', 'Amount')}</th>
+                <th className="px-3 py-2 font-medium">{t('Meio', 'Method')}</th>
+                <th className="px-3 py-2 font-medium">Status</th>
+                <th className="px-3 py-2 font-medium" />
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((p) => {
+                const [label, tone] = statusOf(p.status)
+                return (
+                  <tr key={p.id} className="border-b border-line/60 last:border-0">
+                    <td className="px-3 py-2 text-ink-3 whitespace-nowrap">
+                      {p.paid_on ? `${t('pago', 'paid')} ${day(p.paid_on)}` : `${t('vence', 'due')} ${day(p.due_date)}`}
+                    </td>
+                    <td className="px-3 py-2 text-ink">{p.account_name || <span className="text-ink-5">{t('sem conta no Prospecta', 'no Prospecta account')}</span>}</td>
+                    <td className="px-3 py-2 text-ink-3">{kindLabel[p.kind] ?? p.kind}</td>
+                    <td className="px-3 py-2 text-right text-ink font-medium whitespace-nowrap">{p.value != null ? fmt.money(p.value) : '—'}</td>
+                    <td className="px-3 py-2 text-ink-3">{(p.billing_type && method[p.billing_type]) || '—'}</td>
+                    <td className="px-3 py-2"><span className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${tone}`}>{label}</span></td>
+                    <td className="px-3 py-2 text-right">
+                      {p.invoice_url && <a href={p.invoice_url} target="_blank" rel="noreferrer" className="text-violet-300 underline">{t('Fatura', 'Invoice')}</a>}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {data && items.length < data.total && (
+        <button
+          onClick={async () => { setLoadingMore(true); try { await load(items.length) } finally { setLoadingMore(false) } }}
+          disabled={loadingMore}
+          className="w-full py-2 rounded-lg border border-line text-xs text-ink-4 hover:text-ink disabled:opacity-50">
+          {loadingMore ? t('Carregando…', 'Loading…') : t(`Mostrar mais (${items.length} de ${data.total})`, `Show more (${items.length} of ${data.total})`)}
+        </button>
+      )}
     </div>
   )
 }

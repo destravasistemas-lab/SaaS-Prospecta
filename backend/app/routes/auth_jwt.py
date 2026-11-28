@@ -318,8 +318,8 @@ async def create_agent(
     if current_user.role != "admin":
         raise HTTPException(status_code=403, detail="Apenas admins podem criar usuários.")
 
-    from app.services.billing import plan_limit
-    max_users = await plan_limit(db, current_user.tenant_id, "users")
+    from app.services.billing import seat_limit
+    max_users = await seat_limit(db, current_user.tenant_id, "users")
     if max_users is not None:
         users = (await db.execute(select(func.count(User.id)).where(User.tenant_id == current_user.tenant_id))).scalar() or 0
         if users >= max_users:
@@ -412,6 +412,17 @@ async def update_user_modules(
         full_name=target.full_name, role=target.role, is_active=target.is_active,
         allowed_modules=target.allowed_modules,
     )
+
+
+@router.get("/users/seats")
+async def user_seats(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Usuários da empresa e o limite do plano (None = sem limite)."""
+    from app.services.billing import seat_limit
+    used = (await db.execute(select(func.count(User.id)).where(User.tenant_id == current_user.tenant_id))).scalar() or 0
+    return {"used": int(used), "limit": await seat_limit(db, current_user.tenant_id, "users")}
 
 
 @router.get("/users", response_model=list[UserOut])

@@ -141,6 +141,7 @@ _MIGRATIONS = [
     "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS ai_extra_tokens BIGINT NOT NULL DEFAULT 0",
     "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS pix_auto_id VARCHAR(64)",
     "ALTER TABLE post_schedules ADD COLUMN IF NOT EXISTS post_type VARCHAR(10) NOT NULL DEFAULT 'FEED'",
+    "ALTER TABLE plans ADD COLUMN IF NOT EXISTS audience VARCHAR(20) NOT NULL DEFAULT 'company'",
     "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS pix_auto_status VARCHAR(20)",
     # IA da plataforma: quem já tinha chave própria continua usando a dela
     "ALTER TABLE ai_configs ADD COLUMN IF NOT EXISTS use_own_key BOOLEAN",

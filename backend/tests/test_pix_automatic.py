@@ -147,10 +147,10 @@ async def test_webhook_matches_by_customer_and_ignores_other_subscriptions(clien
     await db_session.refresh(acc)
     assert acc.pix_auto_status == "CANCELLED"
 
-    # Token errado não muda nada
+    # Token errado não muda nada e responde 401 (o Asaas mostra a falha)
     r = await client.post(WEBHOOK, headers={"asaas-access-token": "x"}, json={
         "event": "PIX_AUTOMATIC_RECURRING_AUTHORIZATION_ACTIVATED", "authorization": {"id": "auth_new", "status": "ACTIVE"}})
-    assert r.status_code == 200
+    assert r.status_code == 401
     await db_session.refresh(acc)
     assert acc.pix_auto_status == "CANCELLED"
 

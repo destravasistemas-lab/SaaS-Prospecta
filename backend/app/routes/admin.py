@@ -6,7 +6,7 @@ env estiver vazia, ninguém entra (seguro por padrão) — basta adicionar os
 emails de vocês para liberar.
 """
 import logging
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -210,6 +210,7 @@ class PlanIn(BaseModel):
     highlight: bool = False
     active: bool = True
     sort: int = 0
+    audience: Literal["company", "sub_account"] = "company"
 
 
 class AdminPlanOut(PlanOut):
@@ -240,12 +241,14 @@ async def admin_save_plan(
     plan.name = body.name.strip()
     plan.description = (body.description or "").strip() or None
     plan.price_cents = body.price_cents
-    plan.limits = {k: v for k, v in body.limits.items() if k in ("users", "clients", "ai_tokens")}
+    plan.limits = {k: v for k, v in body.limits.items()
+                   if k in ("users", "clients", "ai_tokens", *billing.CONTENT_LIMITS)}
     plan.modules = [m for m in body.modules if m in billing.ALL_MODULES]
     plan.extras = [e.strip() for e in body.extras if e.strip()]
     plan.highlight = body.highlight
     plan.active = body.active
     plan.sort = body.sort
+    plan.audience = body.audience
     await db.flush()
     logger.info("Super admin %s salvou o plano %s", admin.username, code)
     return AdminPlanOut(**plan_out(plan).model_dump(), active=plan.active, sort=plan.sort)
@@ -306,3 +309,107 @@ async def admin_ai_usage(
             for aid, a in top
         ],
     }
+
+
+# ---------------------------------------------------------------------------
+# Histórico de pagamentos (Asaas)
+# ---------------------------------------------------------------------------
+
+_PAYMENT_GROUPS = {
+    "paid": billing.PAID_STATUSES,
+    "pending": ("PENDING", "AWAITING_RISK_ANALYSIS"),
+    "overdue": ("OVERDUE",),
+    "refunded": ("REFUNDED", "REFUND_REQUESTED", "REFUND_IN_PROGRESS", "CHARGEBACK_REQUESTED",
+                 "CHARGEBACK_DISPUTE", "AWAITING_CHARGEBACK_REVERSAL"),
+    "canceled": ("DELETED",),
+}
+_BRT = timezone(timedelta(hours=-3))  # Brasília, sem horário de verão
+
+
+@router.get("/payments")
+async def admin_payments(
+    status_group: Literal["paid", "pending", "overdue", "refunded", "canceled"] | None = None,
+    kind: Literal["subscription", "ai_pack", "other"] | None = None,
+    account_id: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    _: User = Depends(_require_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Cobranças do Asaas (mensalidades, pacotes de IA e avulsas), com o resumo do mês."""
+    from app.models.billing import BillingPayment
+
+    filters = []
+    if status_group:
+        filters.append(BillingPayment.status.in_(_PAYMENT_GROUPS[status_group]))
+    if kind:
+        filters.append(BillingPayment.kind == kind)
+    if account_id:
+        filters.append(BillingPayment.account_id == account_id)
+    total = (await db.execute(select(func.count()).select_from(BillingPayment).where(*filters))).scalar() or 0
+    rows = (await db.execute(
+        select(BillingPayment).where(*filters)
+        .order_by(func.coalesce(BillingPayment.paid_on, BillingPayment.due_date).desc().nulls_last(),
+                  BillingPayment.created_at.desc())
+        .limit(max(1, min(limit, 200))).offset(max(0, offset))
+    )).scalars().all()
+    ids = {r.account_id for r in rows if r.account_id}
+    names = dict((await db.execute(
+        select(Account.id, Account.brand_name).where(Account.id.in_(list(ids) or [""]))
+    )).all())
+
+    month_start = datetime.now(_BRT).date().replace(day=1)
+
+    async def _sum(*where) -> float:
+        value = (await db.execute(select(func.coalesce(func.sum(BillingPayment.value), 0)).where(*where))).scalar()
+        return round(float(value or 0), 2)
+
+    return {
+        "month": month_start.isoformat(),
+        "summary": {
+            "received_month": await _sum(BillingPayment.status.in_(_PAYMENT_GROUPS["paid"]),
+                                         BillingPayment.paid_on >= month_start),
+            "pending": await _sum(BillingPayment.status.in_(_PAYMENT_GROUPS["pending"])),
+            "overdue": await _sum(BillingPayment.status.in_(_PAYMENT_GROUPS["overdue"])),
+        },
+        "total": total,
+        "items": [{
+            "id": r.id, "asaas_payment_id": r.asaas_payment_id, "account_id": r.account_id,
+            "account_name": names.get(r.account_id) if r.account_id else None,
+            "kind": r.kind, "value": r.value, "net_value": r.net_value, "billing_type": r.billing_type,
+            "status": r.status, "due_date": r.due_date.isoformat() if r.due_date else None,
+            "paid_on": r.paid_on.isoformat() if r.paid_on else None, "invoice_url": r.invoice_url,
+            "description": r.description, "last_event": r.last_event,
+            "updated_at": r.updated_at.isoformat() if r.updated_at else None,
+        } for r in rows],
+    }
+
+
+@router.post("/payments/sync")
+async def admin_payments_sync(
+    admin: User = Depends(_require_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Traz do Asaas as cobranças (até 1.000 mais recentes) para o histórico. Não muda planos nem acessos."""
+    from app.core.config import settings
+    from app.services.asaas_service import asaas_service
+
+    if not settings.asaas_api_key:
+        raise HTTPException(503, "O Asaas não está configurado (ASAAS_API_KEY).")
+    seen, offset = 0, 0
+    try:
+        for _page in range(10):
+            page = await asaas_service.list_payments(offset=offset, limit=100)
+            data = page.get("data") or []
+            for payment in data:
+                owner, kind = await billing.payment_owner(db, payment)
+                await billing.record_payment(db, payment, account_id=owner, kind=kind)
+            seen += len(data)
+            if not page.get("hasMore") or not data:
+                break
+            offset += len(data)
+    except Exception as exc:
+        logger.warning("Sincronização de pagamentos com o Asaas falhou: %s", exc)
+        raise HTTPException(502, "Não foi possível falar com o Asaas agora. Tente de novo.")
+    logger.info("Super admin %s sincronizou %d cobranças do Asaas", admin.username, seen)
+    return {"synced": seen}

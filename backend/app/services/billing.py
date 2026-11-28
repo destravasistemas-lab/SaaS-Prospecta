@@ -12,7 +12,7 @@ Quem tem acesso (em ordem):
 Empresas-filhas de uma agência seguem a conta da agência.
 """
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,7 +39,22 @@ DEFAULT_PLANS = [
      "limits": {"users": 15, "clients": 10, "ai_tokens": 60_000_000,
                 "scheduled_posts": 60, "storage_mb": 1000, "automations": 50},
      "modules": ALL_MODULES, "extras": []},
+    # Subcontas de agência: a agência paga cada uma antes de ela ser criada
+    {"code": "sub_start", "name": "Subconta Start", "price_cents": 5900, "sort": 11, "highlight": False,
+     "audience": "sub_account", "description": "Uma empresa pequena: WhatsApp e Instagram com 1 usuário.",
+     "limits": {"users": 1, "ai_tokens": 2_000_000, "scheduled_posts": 10, "storage_mb": 200, "automations": 5},
+     "modules": ["whatsapp", "instagram", "ia"], "extras": []},
+    {"code": "sub_pro", "name": "Subconta Pro", "price_cents": 9900, "sort": 12, "highlight": True,
+     "audience": "sub_account", "description": "Equipe pequena, todos os módulos, incluindo anúncios.",
+     "limits": {"users": 3, "ai_tokens": 6_000_000, "scheduled_posts": 30, "storage_mb": 500, "automations": 20},
+     "modules": ALL_MODULES, "extras": []},
+    {"code": "sub_max", "name": "Subconta Max", "price_cents": 17900, "sort": 13, "highlight": False,
+     "audience": "sub_account", "description": "Empresa com mais gente e mais volume de IA e posts.",
+     "limits": {"users": 6, "ai_tokens": 20_000_000, "scheduled_posts": 60, "storage_mb": 1000, "automations": 50},
+     "modules": ALL_MODULES, "extras": []},
 ]
+AUDIENCE_COMPANY = "company"
+AUDIENCE_SUB_ACCOUNT = "sub_account"
 
 STATUS_COURTESY = "courtesy"
 STATUS_TRIAL = "trial"
@@ -67,9 +82,11 @@ _OLD_AI_TOKENS = {"essencial": 1_000_000, "profissional": 3_000_000, "agencia": 
 async def seed_plans(db: AsyncSession) -> None:
     """Cria os planos padrão na primeira subida (depois o super admin edita)."""
     existing = {p.code: p for p in (await db.execute(select(Plan))).scalars().all()}
-    if not existing:
-        for p in DEFAULT_PLANS:
+    # Planos de fábrica que ainda não existem (na primeira subida, todos; depois, os que entraram novos)
+    for p in DEFAULT_PLANS:
+        if p["code"] not in existing:
             db.add(Plan(**p))
+    if not existing:
         await db.flush()
         return
     # Atualiza a franquia de IA só onde ainda está o valor antigo de fábrica
@@ -138,9 +155,12 @@ def compute_access(acc: Account, now: datetime | None = None) -> Access:
 
 
 async def billing_account(db: AsyncSession, account_id: str) -> Account | None:
-    """A conta que paga: a própria ou a agência-mãe (empresas-filhas)."""
+    """A conta que paga: a própria ou a agência-mãe (empresas-filhas).
+
+    Subconta com plano próprio (paga pela agência) tem a própria cobrança e os próprios limites.
+    """
     acc = await db.get(Account, account_id)
-    if acc and acc.plan_type == "dependente" and acc.parent_account_id:
+    if acc and acc.plan_type == "dependente" and acc.parent_account_id and not acc.billing_plan:
         parent = await db.get(Account, acc.parent_account_id)
         return parent or acc
     return acc
@@ -171,6 +191,19 @@ async def plan_limit(db: AsyncSession, account_id: str, key: str) -> int | None:
     return int(value) if value is not None else None
 
 
+async def seat_limit(db: AsyncSession, account_id: str, key: str) -> int | None:
+    """Vagas do plano (usuários, subcontas). Valem mesmo com BILLING_ENFORCED=false: são o que foi vendido.
+
+    Conta sem plano (antiga, ou o próprio dono do sistema) não tem limite.
+    """
+    acc = await billing_account(db, account_id)
+    if acc is None or not acc.billing_plan:
+        return None
+    plan = await db.get(Plan, acc.billing_plan)
+    value = (plan.limits or {}).get(key) if plan else None
+    return int(value) if value is not None else None
+
+
 async def plan_blocked_modules(db: AsyncSession, account_id: str) -> set[str]:
     plan = await plan_for(db, account_id)
     if plan is None:
@@ -194,6 +227,95 @@ def add_month(ts: datetime) -> datetime:
         except ValueError:
             continue
     return ts + timedelta(days=30)
+
+
+PAID_STATUSES = ("RECEIVED", "CONFIRMED", "RECEIVED_IN_CASH")
+# Ordem de vida de uma cobrança: aviso atrasado ou repetido não volta o status para trás
+_PAYMENT_RANK = {
+    "PENDING": 0, "AWAITING_RISK_ANALYSIS": 0, "OVERDUE": 1, "CONFIRMED": 2, "RECEIVED": 3, "RECEIVED_IN_CASH": 3,
+    "REFUND_REQUESTED": 4, "REFUND_IN_PROGRESS": 4, "CHARGEBACK_REQUESTED": 4, "CHARGEBACK_DISPUTE": 4,
+    "AWAITING_CHARGEBACK_REVERSAL": 4, "DUNNING_REQUESTED": 4, "DUNNING_RECEIVED": 4,
+    "REFUNDED": 5, "DELETED": 5,
+}
+_EVENT_STATUS = {
+    "PAYMENT_CREATED": "PENDING", "PAYMENT_OVERDUE": "OVERDUE", "PAYMENT_CONFIRMED": "CONFIRMED",
+    "PAYMENT_RECEIVED": "RECEIVED", "PAYMENT_REFUNDED": "REFUNDED", "PAYMENT_DELETED": "DELETED",
+}
+
+
+def _asaas_date(value) -> date | None:
+    try:
+        return date.fromisoformat(str(value)[:10]) if value else None
+    except ValueError:
+        return None
+
+
+async def payment_owner(db: AsyncSession, payment: dict) -> tuple[str | None, str]:
+    """Conta e tipo de uma cobrança do Asaas: pacote de IA, mensalidade ou outra."""
+    from app.models.billing import AIPackPurchase
+
+    pid = payment.get("id")
+    if pid:
+        pack = (await db.execute(
+            select(AIPackPurchase.account_id).where(AIPackPurchase.asaas_payment_id == pid)
+        )).scalar_one_or_none()
+        if pack:
+            return pack, "ai_pack"
+    from app.models.billing import SubAccountOrder
+
+    sub_id = payment.get("subscription")
+    if sub_id:
+        order = (await db.execute(
+            select(SubAccountOrder).where(SubAccountOrder.asaas_subscription_id == sub_id).limit(1)
+        )).scalar_one_or_none()
+        if order:
+            return order.account_id or order.parent_account_id, "sub_account"
+    kind = "subscription" if sub_id else "other"
+    for column, value in ((Account.asaas_subscription_id, payment.get("subscription")),
+                          (Account.asaas_customer_id, payment.get("customer")),
+                          (Account.id, payment.get("externalReference"))):
+        if value:
+            acc_id = (await db.execute(select(Account.id).where(column == value).limit(1))).scalar_one_or_none()
+            if acc_id:
+                return acc_id, kind
+    return None, kind
+
+
+async def record_payment(db: AsyncSession, payment: dict, *, event: str | None = None,
+                         account_id: str | None = None, kind: str | None = None):
+    """Grava ou atualiza a cobrança no histórico (uma linha por cobrança do Asaas)."""
+    from app.models.billing import BillingPayment
+
+    pid = payment.get("id")
+    if not pid:
+        return None
+    row = (await db.execute(
+        select(BillingPayment).where(BillingPayment.asaas_payment_id == pid)
+    )).scalar_one_or_none()
+    if row is None:
+        row = BillingPayment(asaas_payment_id=pid, kind=kind or "other")
+        db.add(row)
+    status = (payment.get("status") or "").upper() or _EVENT_STATUS.get(event or "")
+    if payment.get("deleted") or event == "PAYMENT_DELETED":
+        status = "DELETED"
+    if status and _PAYMENT_RANK.get(status, 0) >= _PAYMENT_RANK.get(row.status or "", -1):
+        row.status = status
+    row.account_id = account_id or row.account_id
+    if kind and (row.kind in (None, "other") or kind == "ai_pack"):
+        row.kind = kind
+    for attr, key in (("value", "value"), ("net_value", "netValue"), ("billing_type", "billingType"),
+                      ("invoice_url", "invoiceUrl")):
+        if payment.get(key) is not None:
+            setattr(row, attr, payment[key])
+    if payment.get("description"):
+        row.description = str(payment["description"])[:255]
+    row.due_date = _asaas_date(payment.get("dueDate")) or row.due_date
+    row.paid_on = (_asaas_date(payment.get("clientPaymentDate")) or _asaas_date(payment.get("paymentDate"))
+                   or _asaas_date(payment.get("confirmedDate")) or row.paid_on)
+    if event:
+        row.last_event = event
+    await db.flush()
+    return row
 
 
 PIX_AUTO_OFFERED = "CREATED"

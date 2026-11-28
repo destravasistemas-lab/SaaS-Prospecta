@@ -29,6 +29,7 @@ export default function Equipe() {
   ]
   const myId = localStorage.getItem('user_id') || ''
   const [members, setMembers] = useState<Member[]>([])
+  const [seats, setSeats] = useState<{ used: number; limit: number | null } | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -72,6 +73,7 @@ export default function Equipe() {
     try {
       const { data } = await api.get('/auth/users')
       setMembers(data)
+      api.get('/auth/users/seats').then((r) => setSeats(r.data)).catch(() => setSeats(null))
       try {
         const me = (await api.get('/auth/me')).data
         setAccountBlocked(me.blocked_modules || [])
@@ -219,11 +221,19 @@ export default function Equipe() {
             {t('Equipe', 'Team')}
           </h1>
           <p className="text-ink-4 text-sm mt-0.5">{t('Gerencie os usuários que acessam esta conta.', 'Manage the users who access this account.')}</p>
+          {seats?.limit != null && (
+            <p className={`text-xs mt-1 ${seats.used >= seats.limit ? 'text-amber-300' : 'text-ink-4'}`}>
+              {t(`Usuários: ${seats.used} de ${seats.limit} do plano`, `Users: ${seats.used} of ${seats.limit} on the plan`)}
+              {seats.used >= seats.limit && ` · ${t('troque de plano para adicionar mais', 'change plans to add more')}`}
+            </p>
+          )}
           <HelpLink section="equipe" className="mt-1" />
         </div>
         <button
           onClick={openCreate}
-          className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold rounded-lg transition-colors"
+          disabled={seats?.limit != null && seats.used >= seats.limit}
+          title={seats?.limit != null && seats.used >= seats.limit ? t('O plano não tem mais vagas de usuário.', 'The plan has no more user seats.') : undefined}
+          className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:hover:bg-indigo-600 text-white text-sm font-semibold rounded-lg transition-colors"
         >
           <Plus size={15} />
           {t('Novo Membro', 'New Member')}

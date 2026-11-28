@@ -2,11 +2,13 @@ import { useState, useEffect } from 'react'
 import {
   Building2, Plus, ExternalLink, Trash2, Users, TrendingUp,
   CheckCircle, Wifi, WifiOff, X, Eye, EyeOff,
-  BarChart3, Blocks, MailCheck, MailWarning,
+  BarChart3, Blocks, MailCheck, MailWarning, Copy, Check, Loader2, Clock3,
 } from 'lucide-react'
 import api, { apiError } from '../services/api'
 import { useI18n } from '../i18n'
 import HelpLink from '../components/HelpLink'
+import { type Plan } from './Pricing'
+import { makeFormat } from '../utils/format'
 
 interface Client {
   id: string
@@ -20,6 +22,31 @@ interface Client {
   email_verified: boolean
   blocked_modules: string[]
   created_at: string
+  sub_plan?: string | null
+  sub_plan_name?: string | null
+  billing_status?: string | null
+  paid_until?: string | null
+}
+
+interface SubPlansInfo {
+  plans: Plan[]
+  pay_first: boolean
+  payments_ready: boolean
+  needs_billing_info: boolean
+}
+
+interface SubOrder {
+  id: string
+  status: 'pending' | 'paid' | 'canceled' | 'failed'
+  brand_name: string
+  plan_name: string
+  value: number | null
+  account_id: string | null
+  error: string | null
+  invoice_url: string | null
+  due_date: string | null
+  pix_payload: string | null
+  pix_image: string | null
 }
 
 // Módulos que a agência pode bloquear por cliente (espelha o backend)
@@ -81,7 +108,15 @@ function MetricCard({ icon: Icon, iconColor, value, label, sub }: {
 }
 
 export default function Clients() {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
+  const fmt = makeFormat(locale, 'BRL')
+  const [subPlans, setSubPlans] = useState<SubPlansInfo | null>(null)
+  const [createPlan, setCreatePlan] = useState('')
+  const [billingName, setBillingName] = useState('')
+  const [billingDoc, setBillingDoc] = useState('')
+  const [orders, setOrders] = useState<SubOrder[]>([])
+  const [order, setOrder] = useState<SubOrder | null>(null)
+  const [copied, setCopied] = useState(false)
   const [clients, setClients] = useState<Client[]>([])
   const [agencyStats, setAgencyStats] = useState<AgencyDashboard | null>(null)
   const [loading, setLoading] = useState(true)
@@ -108,12 +143,16 @@ export default function Clients() {
   async function loadData() {
     setLoading(true)
     try {
-      const [clientsRes, statsRes] = await Promise.allSettled([
+      const [clientsRes, statsRes, plansRes, ordersRes] = await Promise.allSettled([
         api.get('/auth/clients'),
         api.get('/dashboard/agency'),
+        api.get<SubPlansInfo>('/auth/clients/plans'),
+        api.get<SubOrder[]>('/auth/clients/orders'),
       ])
       if (clientsRes.status === 'fulfilled') setClients(clientsRes.value.data)
       if (statsRes.status === 'fulfilled') setAgencyStats(statsRes.value.data)
+      if (plansRes.status === 'fulfilled') setSubPlans(plansRes.value.data)
+      if (ordersRes.status === 'fulfilled') setOrders(ordersRes.value.data)
     } catch {
       setError(t('Erro ao carregar dados.', 'Failed to load data.'))
     } finally {
@@ -132,21 +171,32 @@ export default function Clients() {
       setCreateError(t('Informe um e-mail válido — o dono recebe o link de verificação nele.', 'Enter a valid email — the owner receives the verification link there.'))
       return
     }
+    if (payFirst && !createPlan) {
+      setCreateError(t('Escolha o plano da subconta.', 'Choose the sub-account plan.'))
+      return
+    }
     setCreating(true)
     try {
-      await api.post('/auth/clients', {
+      const { data } = await api.post<{ status: string; order?: SubOrder }>('/auth/clients', {
         brand_name: createName.trim(),
         username: createUsername.trim(),
         password: createPassword,
         full_name: createFullName.trim() || null,
         email: createEmail.trim(),
+        plan: createPlan || null,
+        billing_name: billingName.trim() || null,
+        billing_document: billingDoc.trim() || null,
       })
-      setShowCreate(false)
       setCreateName('')
       setCreateUsername('')
       setCreatePassword('')
       setCreateFullName('')
       setCreateEmail('')
+      if (data.status === 'pending_payment' && data.order) {
+        setOrder(data.order)
+      } else {
+        setShowCreate(false)
+      }
       await loadData()
     } catch (err: any) {
       setCreateError(apiError(err, t('Erro ao criar cliente.', 'Failed to create client.')))
@@ -196,8 +246,68 @@ export default function Clients() {
     }
   }
 
+  const payFirst = !!subPlans?.pay_first
+
+  /** Resumo curto do plano de subconta: usuários, IA, posts e módulos. */
+  function planSummary(p: Plan): string {
+    const parts: string[] = []
+    const users = p.limits.users
+    parts.push(users == null ? t('usuários ilimitados', 'unlimited users') : users === 1 ? t('1 usuário', '1 user') : t(`${users} usuários`, `${users} users`))
+    if (p.modules.includes('ia') && p.ai_conversations != null) parts.push(t(`IA: ${fmt.int(p.ai_conversations)} atendimentos/mês`, `AI: ${fmt.int(p.ai_conversations)} conversations/mo`))
+    if (p.modules.includes('instagram') && p.limits.scheduled_posts != null) parts.push(t(`${p.limits.scheduled_posts} posts agendados`, `${p.limits.scheduled_posts} scheduled posts`))
+    const names: Record<string, string> = { whatsapp: 'WhatsApp', instagram: 'Instagram', ads: t('Anúncios', 'Ads') }
+    parts.push(p.modules.filter((m) => names[m]).map((m) => names[m]).join(', '))
+    return parts.join(' · ')
+  }
+
+  function openCreate() {
+    setOrder(null)
+    setCreateError('')
+    setCreatePlan(subPlans?.plans.find((p) => p.highlight)?.code ?? subPlans?.plans[0]?.code ?? '')
+    setShowCreate(true)
+  }
+
+  function closeCreate() {
+    setShowCreate(false)
+    setOrder(null)
+  }
+
+  async function openOrder(id: string) {
+    try {
+      const { data } = await api.get<SubOrder>(`/auth/clients/orders/${id}`)
+      setOrder(data)
+      setShowCreate(true)
+      if (data.status !== 'pending') await loadData()
+    } catch (err: any) {
+      setError(apiError(err, t('Erro ao abrir o pedido.', 'Failed to open the order.')))
+    }
+  }
+
+  async function cancelOrder(id: string) {
+    if (!confirm(t('Cancelar este pedido? A cobrança no Asaas também é cancelada.', 'Cancel this order? The Asaas charge is canceled too.'))) return
+    try {
+      await api.delete(`/auth/clients/orders/${id}`)
+      await loadData()
+    } catch (err: any) {
+      setError(apiError(err, t('Erro ao cancelar o pedido.', 'Failed to cancel the order.')))
+    }
+  }
+
+  // Enquanto o pagamento não chega, confere a cada 5 s; pago, a subconta aparece na lista.
+  useEffect(() => {
+    if (!order || order.status !== 'pending') return
+    const id = window.setInterval(async () => {
+      try {
+        const { data } = await api.get<SubOrder>(`/auth/clients/orders/${order.id}`)
+        setOrder((prev) => (prev && prev.id === data.id ? { ...prev, ...data, pix_image: data.pix_image ?? prev.pix_image, pix_payload: data.pix_payload ?? prev.pix_payload } : prev))
+        if (data.status !== 'pending') await loadData()
+      } catch { /* tenta de novo no próximo ciclo */ }
+    }, 5000)
+    return () => window.clearInterval(id)
+  }, [order?.id, order?.status])
+
   async function handleDelete(clientId: string) {
-    if (!confirm(t('Desativar este cliente?', 'Deactivate this client?'))) return
+    if (!confirm(t('Desativar este cliente? Se ele tem plano de subconta, a cobrança mensal dele também é cancelada.', 'Deactivate this client? If it has a sub-account plan, its monthly charge is canceled too.'))) return
     try {
       await api.delete(`/auth/clients/${clientId}`)
       await loadData()
@@ -224,7 +334,7 @@ export default function Clients() {
           <HelpLink section="agencias" className="mt-1" />
         </div>
         <button
-          onClick={() => setShowCreate(true)}
+          onClick={openCreate}
           className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold rounded-lg transition-colors"
         >
           <Plus size={15} />
@@ -277,6 +387,39 @@ export default function Clients() {
         </div>
       )}
 
+      {orders.length > 0 && (
+        <div className="mb-6 space-y-2">
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-ink-5 flex items-center gap-2">
+            <Clock3 size={11} /> {t('Subcontas aguardando pagamento', 'Sub-accounts awaiting payment')}
+            <span className="flex-1 h-px bg-white/[0.05]" />
+          </p>
+          {orders.map((o) => (
+            <div key={o.id} className="bg-card rounded-xl border border-amber-500/20 p-4 flex flex-wrap items-center gap-3">
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-semibold text-ink">{o.brand_name}</p>
+                <p className="text-xs text-ink-4">
+                  {o.plan_name}{o.value != null && ` · ${fmt.money(o.value)}/${t('mês', 'mo')}`}
+                  {' · '}
+                  {o.status === 'failed'
+                    ? <span className="text-red-300">{o.error}</span>
+                    : <span className="text-amber-300">{t('a subconta é criada quando o pagamento for confirmado', 'the sub-account is created once payment is confirmed')}</span>}
+                </p>
+              </div>
+              {o.status === 'pending' && (
+                <>
+                  <button onClick={() => openOrder(o.id)} className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-semibold">
+                    {t('Ver pagamento', 'View payment')}
+                  </button>
+                  <button onClick={() => cancelOrder(o.id)} className="px-3 py-1.5 border border-white/[0.08] text-ink-4 hover:text-red-300 rounded-lg text-xs">
+                    {t('Cancelar pedido', 'Cancel order')}
+                  </button>
+                </>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Client list */}
       {loading ? (
         <div className="space-y-3">
@@ -302,7 +445,7 @@ export default function Clients() {
             {t('Crie contas para seus clientes e gerencie tudo em um só lugar.', 'Create accounts for your clients and manage everything in one place.')}
           </p>
           <button
-            onClick={() => setShowCreate(true)}
+            onClick={openCreate}
             className="px-5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold rounded-lg transition-colors"
           >
             {t('Criar primeiro cliente', 'Create first client')}
@@ -334,9 +477,16 @@ export default function Clients() {
                       }`}>
                         {client.is_active ? t('Ativo', 'Active') : t('Inativo', 'Inactive')}
                       </span>
-                      <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded border ${planColor[client.plan] ?? planColor.free}`}>
-                        {planLabel[client.plan] ? t(...planLabel[client.plan]) : client.plan}
-                      </span>
+                      {client.sub_plan_name ? (
+                        <span title={client.paid_until ? t(`Pago até ${new Date(client.paid_until).toLocaleDateString(locale)}`, `Paid until ${new Date(client.paid_until).toLocaleDateString(locale)}`) : undefined}
+                          className={`text-[10px] font-medium px-1.5 py-0.5 rounded border ${client.billing_status === 'active' ? 'bg-violet-900/20 text-violet-300 border-violet-500/20' : 'bg-red-900/20 text-red-300 border-red-500/20'}`}>
+                          {client.sub_plan_name}{client.billing_status && client.billing_status !== 'active' && ` · ${client.billing_status === 'past_due' ? t('pagamento atrasado', 'payment overdue') : client.billing_status === 'canceled' ? t('cancelada', 'canceled') : t('sem pagamento', 'unpaid')}`}
+                        </span>
+                      ) : (
+                        <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded border ${planColor[client.plan] ?? planColor.free}`}>
+                          {planLabel[client.plan] ? t(...planLabel[client.plan]) : client.plan}
+                        </span>
+                      )}
                       {client.plan_type === 'dependente' && (
                         <span className="text-[10px] font-medium px-1.5 py-0.5 rounded border bg-indigo-900/20 text-indigo-300 border-indigo-500/20">
                           {t('Dependente', 'Client business')}
@@ -436,18 +586,81 @@ export default function Clients() {
       {/* Create modal */}
       {showCreate && (
         <div className="fixed inset-0 z-50 flex items-center justify-center max-lg:[align-items:safe_center] max-lg:overflow-y-auto max-lg:py-4 bg-black/70 backdrop-blur-sm px-4">
-          <div className="bg-card border border-white/[0.08] rounded-2xl p-7 w-full max-w-md">
+          <div className="bg-card border border-white/[0.08] rounded-2xl p-7 w-full max-w-md max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between mb-5">
               <div>
-                <h3 className="text-base font-semibold text-white">{t('Novo Cliente', 'New Client')}</h3>
-                <p className="text-xs text-ink-4 mt-0.5">{t('Crie uma subconta para seu cliente.', 'Create a sub-account for your client.')}</p>
+                <h3 className="text-base font-semibold text-white">{order ? t('Pagamento da subconta', 'Sub-account payment') : t('Novo Cliente', 'New Client')}</h3>
+                <p className="text-xs text-ink-4 mt-0.5">
+                  {order ? `${order.brand_name} · ${order.plan_name}`
+                    : payFirst ? t('Escolha o plano e preencha os dados. A subconta é criada assim que o pagamento for confirmado.', 'Choose the plan and fill in the details. The sub-account is created once payment is confirmed.')
+                    : t('Crie uma subconta para seu cliente.', 'Create a sub-account for your client.')}
+                </p>
               </div>
-              <button onClick={() => setShowCreate(false)} className="text-ink-5 hover:text-ink-3 transition-colors">
+              <button onClick={closeCreate} className="text-ink-5 hover:text-ink-3 transition-colors">
                 <X size={18} />
               </button>
             </div>
 
+            {order ? (
+              order.status === 'paid' ? (
+                <div className="text-center py-6 space-y-3">
+                  <CheckCircle size={36} className="text-emerald-400 mx-auto" />
+                  <p className="text-sm font-semibold text-white">{t('Pagamento confirmado. A subconta foi criada!', 'Payment confirmed. The sub-account was created!')}</p>
+                  <p className="text-xs text-ink-4">{t('O dono recebeu o e-mail para confirmar o acesso.', 'The owner got the email to confirm access.')}</p>
+                  <button onClick={closeCreate} className="px-5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold rounded-lg">{t('Fechar', 'Close')}</button>
+                </div>
+              ) : order.status === 'pending' ? (
+                <div className="space-y-4">
+                  <div className="flex flex-col sm:flex-row gap-4 items-start bg-black/20 rounded-xl p-4">
+                    {order.pix_image && <img src={`data:image/png;base64,${order.pix_image}`} alt="QR Code Pix" className="w-36 h-36 rounded-lg bg-white p-1.5 shrink-0" />}
+                    <div className="text-sm text-ink-2 space-y-2">
+                      {order.value != null && <p className="font-semibold text-white">{t(`${fmt.money(order.value)} por mês`, `${fmt.money(order.value)} per month`)}</p>}
+                      {order.pix_payload && (
+                        <button onClick={async () => { await navigator.clipboard.writeText(order.pix_payload!); setCopied(true); window.setTimeout(() => setCopied(false), 2000) }}
+                          className="flex items-center gap-1.5 px-3 py-1.5 border border-white/[0.12] rounded-lg text-xs hover:text-white">
+                          {copied ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}{copied ? t('Copiado', 'Copied') : t('Copiar Pix copia e cola', 'Copy Pix code')}
+                        </button>
+                      )}
+                      {order.invoice_url && (
+                        <a href={order.invoice_url} target="_blank" rel="noreferrer" className="block text-xs text-violet-300 underline">
+                          {t('Pagar com cartão ou boleto', 'Pay by card or bank slip')}
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                  <p className="flex items-start gap-1.5 text-[11px] text-ink-4">
+                    <Loader2 size={11} className="animate-spin mt-0.5 shrink-0" />
+                    {t('A subconta é criada sozinha assim que o pagamento for confirmado. Pode fechar esta janela: o pedido fica em "Aguardando pagamento".', 'The sub-account is created by itself once payment is confirmed. You can close this window: the order stays under "Awaiting payment".')}
+                  </p>
+                </div>
+              ) : (
+                <div className="bg-red-900/20 border border-red-500/20 text-red-300 text-xs rounded-lg px-4 py-3">
+                  {order.error || t('Este pedido foi cancelado.', 'This order was canceled.')}
+                </div>
+              )
+            ) : (
             <form onSubmit={handleCreate} className="space-y-4">
+              {payFirst && (
+                <div>
+                  <label className="block text-xs font-medium text-ink-4 mb-1.5">{t('Plano da subconta *', 'Sub-account plan *')}</label>
+                  {!subPlans?.payments_ready ? (
+                    <p className="text-xs text-amber-300">{t('O pagamento ainda não está configurado. Fale com o suporte.', 'Payments are not set up yet. Contact support.')}</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {subPlans.plans.map((p) => (
+                        <button key={p.code} type="button" onClick={() => setCreatePlan(p.code)}
+                          className={`w-full text-left rounded-lg border px-3 py-2.5 transition-colors ${createPlan === p.code ? 'border-indigo-500/60 bg-indigo-500/10' : 'border-white/[0.08] bg-field hover:border-white/[0.16]'}`}>
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="text-sm font-semibold text-ink">{p.name}</span>
+                            <span className="text-sm font-bold text-white">{fmt.money(p.price_cents / 100)}<span className="text-[10px] text-ink-4 font-normal">/{t('mês', 'mo')}</span></span>
+                          </div>
+                          <p className="text-[11px] text-ink-4 mt-0.5">{planSummary(p)}</p>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
               {createError && (
                 <div className="bg-red-900/20 border border-red-500/20 text-red-400 text-xs rounded-lg px-4 py-3">
                   {createError}
@@ -521,23 +734,36 @@ export default function Clients() {
                 />
               </div>
 
+              {payFirst && subPlans?.needs_billing_info && (
+                <div className="rounded-lg border border-white/[0.08] p-3 space-y-3">
+                  <p className="text-[11px] text-ink-4">{t('Dados de quem paga (só na primeira compra):', 'Payer details (first purchase only):')}</p>
+                  <input type="text" value={billingName} onChange={(e) => setBillingName(e.target.value)}
+                    placeholder={t('Nome ou razão social', 'Name or company name')}
+                    className="w-full px-4 py-2.5 bg-field border border-white/[0.08] text-ink text-sm rounded-lg focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500 focus:outline-none placeholder-ink-5" />
+                  <input type="text" inputMode="numeric" value={billingDoc} onChange={(e) => setBillingDoc(e.target.value)}
+                    placeholder="CPF / CNPJ"
+                    className="w-full px-4 py-2.5 bg-field border border-white/[0.08] text-ink text-sm rounded-lg focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500 focus:outline-none placeholder-ink-5" />
+                </div>
+              )}
+
               <div className="flex gap-3 pt-1">
                 <button
                   type="button"
-                  onClick={() => setShowCreate(false)}
+                  onClick={closeCreate}
                   className="flex-1 py-2.5 border border-white/[0.08] text-ink-4 hover:text-white text-sm font-medium rounded-lg transition-colors"
                 >
                   {t('Cancelar', 'Cancel')}
                 </button>
                 <button
                   type="submit"
-                  disabled={creating}
+                  disabled={creating || (payFirst && !subPlans?.payments_ready)}
                   className="flex-1 py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-sm font-semibold rounded-lg transition-colors"
                 >
-                  {creating ? t('Criando...', 'Creating...') : t('Criar Cliente', 'Create Client')}
+                  {creating ? t('Gerando...', 'Creating...') : payFirst ? t('Ir para o pagamento', 'Go to payment') : t('Criar Cliente', 'Create Client')}
                 </button>
               </div>
             </form>
+            )}
           </div>
         </div>
       )}

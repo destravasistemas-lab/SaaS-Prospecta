@@ -1,3 +1,5 @@
+import hmac
+
 import httpx
 from typing import Optional
 from datetime import datetime, timedelta, timezone
@@ -183,8 +185,13 @@ class AsaasService:
         return due_date.strftime("%Y-%m-%d")
     
     def verify_webhook_signature(self, token: str) -> bool:
-        """Verify webhook token (basic implementation)"""
-        return token == settings.asaas_webhook_token
+        """Token do webhook igual ao ASAAS_WEBHOOK_TOKEN. Sem token configurado, nada é aceito."""
+        expected = settings.asaas_webhook_token or ""
+        return bool(expected) and hmac.compare_digest((token or "").encode(), expected.encode())
+
+    async def list_payments(self, offset: int = 0, limit: int = 100) -> dict:
+        """Cobranças da conta no Asaas, mais recentes primeiro ({data, hasMore, totalCount})."""
+        return await self._call("GET", "/payments", params={"offset": offset, "limit": limit})
 
 
 # Global instance
