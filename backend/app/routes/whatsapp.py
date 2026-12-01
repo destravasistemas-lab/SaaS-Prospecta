@@ -34,7 +34,7 @@ from app.core.config import settings
 from app.core.i18n import t
 from app.services import whatsapp_service
 from app.services import messaging_policy, lead_vars, wpp_pricing
-from app.services import broadcast_worker
+from app.services import broadcast_worker, coexistence
 from app.services.meta_token_service import encrypt_token, decrypt_token, exchange_code_for_token
 
 logger = logging.getLogger(__name__)
@@ -70,9 +70,17 @@ class WppCredentialsStatus(BaseModel):
 class EmbeddedSignupCompleteRequest(BaseModel):
     code: str = Field(..., description="Código retornado pelo FB.login (response_type=code)")
     waba_id: str = Field(..., description="WABA ID recebido via postMessage do fluxo")
-    phone_number_id: str = Field(..., description="Phone Number ID recebido via postMessage do fluxo")
+    phone_number_id: str | None = Field(
+        default=None,
+        description="Phone Number ID recebido via postMessage. Sem ele, usa o número do WABA.",
+    )
     business_id: str | None = Field(
         default=None, description="Business Manager ID recebido via postMessage (session info v3)"
+    )
+    coexistence: bool = Field(
+        default=False,
+        description="Número que continua no app WhatsApp Business do celular "
+                    "(evento FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING).",
     )
 
 
@@ -200,26 +208,37 @@ async def embedded_signup_complete(
         raise HTTPException(status_code=400, detail=str(exc))
     token = token_data["access_token"]
 
+    phone_number_id = body.phone_number_id
+    if not phone_number_id:
+        numbers = await whatsapp_service.list_phone_numbers(token, body.waba_id)
+        if not numbers:
+            raise HTTPException(400, t(
+                "A conta do WhatsApp foi conectada, mas a Meta não informou o número. Tente conectar de novo.",
+                "The WhatsApp account was connected, but Meta didn't return the number. Please connect again.",
+            ))
+        phone_number_id = numbers[0]["id"]
+
     # Passo obrigatório: inscrever o app para receber webhooks deste WABA.
     sub_result = await whatsapp_service.subscribe_app_to_waba(token, body.waba_id)
     if sub_result.get("error"):
         logger.warning("Falha ao inscrever app no WABA %s: %s", body.waba_id, sub_result)
 
-    # Passo obrigatório (uma vez): registrar o número na Cloud API.
-    # Se já estiver registrado, a Meta retorna erro — não é fatal.
-    pin = f"{secrets.randbelow(1_000_000):06d}"
-    reg_result = await whatsapp_service.register_phone_number(token, body.phone_number_id, pin)
-    if reg_result.get("error"):
-        logger.info(
-            "Registro do número %s retornou (pode já estar registrado): %s",
-            body.phone_number_id, reg_result.get("error"),
-        )
+    # Registrar o número na Cloud API (uma vez). Na coexistência o número já está
+    # registrado pelo app do celular e a Meta manda pular este passo.
+    if not body.coexistence:
+        pin = f"{secrets.randbelow(1_000_000):06d}"
+        reg_result = await whatsapp_service.register_phone_number(token, phone_number_id, pin)
+        if reg_result.get("error"):
+            logger.info(
+                "Registro do número %s retornou (pode já estar registrado): %s",
+                phone_number_id, reg_result.get("error"),
+            )
 
     # Busca o número de exibição para salvar de forma amigável.
-    info = await whatsapp_service.get_phone_number_info(token, body.phone_number_id)
-    display_number = info.get("display_phone_number") or body.phone_number_id
+    info = await whatsapp_service.get_phone_number_info(token, phone_number_id)
+    display_number = info.get("display_phone_number") or phone_number_id
 
-    await _release_number_elsewhere(current_user.tenant_id, body.phone_number_id, db)
+    await _release_number_elsewhere(current_user.tenant_id, phone_number_id, db)
     result = await db.execute(
         select(MetaConnection).where(
             MetaConnection.account_id == current_user.tenant_id,
@@ -230,7 +249,7 @@ async def embedded_signup_complete(
     encrypted_token = encrypt_token(token)
 
     if conn:
-        conn.phone_number_id = body.phone_number_id
+        conn.phone_number_id = phone_number_id
         conn.phone_number = display_number
         conn.waba_id = body.waba_id
         conn.access_token_encrypted = encrypted_token
@@ -242,7 +261,7 @@ async def embedded_signup_complete(
             id=str(uuid.uuid4()),
             account_id=current_user.tenant_id,
             provider=PROVIDER_WHATSAPP,
-            phone_number_id=body.phone_number_id,
+            phone_number_id=phone_number_id,
             phone_number=display_number,
             waba_id=body.waba_id,
             access_token_encrypted=encrypted_token,
@@ -250,12 +269,21 @@ async def embedded_signup_complete(
             status=STATUS_ACTIVE,
         )
         db.add(conn)
+    conn.coexistence = body.coexistence
+    conn.sync_state = {"connected_at": datetime.now(timezone.utc).isoformat()} if body.coexistence else None
 
     await db.flush()
     logger.info(
-        "Embedded Signup concluído: tenant=%s waba=%s phone=%s business=%s",
-        current_user.tenant_id, body.waba_id, display_number, body.business_id,
+        "Embedded Signup concluído: tenant=%s waba=%s phone=%s business=%s coexistencia=%s",
+        current_user.tenant_id, body.waba_id, display_number, body.business_id, body.coexistence,
     )
+
+    if body.coexistence:
+        # A conexão precisa estar gravada antes: os contatos e o histórico chegam por webhook
+        # logo depois do pedido, e a Meta só aceita o pedido nas 24 h seguintes.
+        await db.commit()
+        await coexistence.start_sync(conn, token)
+        await db.flush()
 
     return WppCredentialsOut(
         id=conn.id,
@@ -266,6 +294,32 @@ async def embedded_signup_complete(
         status=conn.status,
         updated_at=conn.updated_at,
     )
+
+
+@router.post("/coexistence/sync")
+async def retry_coexistence_sync(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Pede de novo a importação de contatos/histórico que a Meta não aceitou (até 24 h após conectar)."""
+    if current_user.role != "admin":
+        raise HTTPException(403, t("Apenas admins podem fazer isso.", "Only admins can do this."))
+    conn = await _find_conn(current_user.tenant_id, db)
+    if not conn or not conn.coexistence or conn.status != STATUS_ACTIVE:
+        raise HTTPException(400, t(
+            "O WhatsApp desta conta não está conectado junto com o app do celular.",
+            "This account's WhatsApp isn't connected together with the phone app.",
+        ))
+    if not coexistence.within_deadline(conn):
+        raise HTTPException(400, t(
+            "Passou o prazo de 24 horas da Meta para importar. Para tentar de novo, desconecte o número "
+            "no app (Configurações > Conta > Plataforma Business) e conecte outra vez aqui.",
+            "Meta's 24-hour import window has passed. To try again, disconnect the number in the app "
+            "(Settings > Account > Business Platform) and connect it here again.",
+        ))
+    await coexistence.start_sync(conn)
+    await db.flush()
+    return coexistence.sync_summary(conn)
 
 
 # ---------------------------------------------------------------------------

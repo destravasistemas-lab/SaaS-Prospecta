@@ -453,4 +453,18 @@ ES: dict[str, str] = {
         "Ya hay un envío masivo de esta plantilla en curso. Sigue el progreso o detenlo antes de enviar de nuevo.",
     "Disparo não encontrado.":
         "No se encontró el envío masivo.",
+    "A conta do WhatsApp foi conectada, mas a Meta não informou o número. Tente conectar de novo.":
+        "La cuenta de WhatsApp se conectó, pero Meta no informó el número. Intenta conectar de nuevo.",
+    "O WhatsApp desta conta não está conectado junto com o app do celular.":
+        "El WhatsApp de esta cuenta no está conectado junto con la app del celular.",
+    "Passou o prazo de 24 horas da Meta para importar. Para tentar de novo, desconecte o número "
+    "no app (Configurações > Conta > Plataforma Business) e conecte outra vez aqui.":
+        "Pasó el plazo de 24 horas de Meta para importar. Para intentar de nuevo, desconecta el número "
+        "en la app (Ajustes > Cuenta > Plataforma Business) y conéctalo otra vez aquí.",
+    "Este número também está no app WhatsApp Business do celular, e a Meta não faz ligações "
+    "pela API nesse modo. As ligações continuam pelo celular.":
+        "Este número también está en la app WhatsApp Business del celular, y Meta no hace llamadas "
+        "por la API en ese modo. Las llamadas siguen por el celular.",
+    "Apenas admins podem fazer isso.":
+        "Solo los administradores pueden hacer esto.",
 }

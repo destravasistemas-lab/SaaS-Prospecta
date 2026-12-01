@@ -70,6 +70,7 @@ async def last_inbound_at(
     """Timestamp of the customer's last message (by conversation or by wa_id/IGSID)."""
     q = select(Message.created_at).where(
         Message.tenant_id == tenant_id, Message.direction == "inbound",
+        Message.is_within_24h_window.is_(True),  # histórico importado do app não abre a janela
     )
     if conv_id:
         q = q.where(Message.conversation_id == conv_id)

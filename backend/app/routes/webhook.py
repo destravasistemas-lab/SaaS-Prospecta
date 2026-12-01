@@ -7,12 +7,12 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Request, HTTPException, Depends
+from fastapi import APIRouter, BackgroundTasks, Request, HTTPException, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_
 import httpx
 
-from app.core.database import get_db
+from app.core.database import get_db, session_factory_for
 from app.core.config import settings
 from app.core.ws_manager import ws_manager
 from app.core.phone import normalize_phone
@@ -72,7 +72,9 @@ async def verify_instagram_webhook(request: Request):
 # ---------------------------------------------------------------------------
 
 @router.post("/meta")
-async def receive_webhook(request: Request, db: AsyncSession = Depends(get_db)):
+async def receive_webhook(
+    request: Request, background: BackgroundTasks, db: AsyncSession = Depends(get_db),
+):
     body = await request.body()
 
     sig_header = request.headers.get("X-Hub-Signature-256", "")
@@ -103,6 +105,9 @@ async def receive_webhook(request: Request, db: AsyncSession = Depends(get_db)):
             if obj == "whatsapp_business_account" and field == "calls":
                 from app.services import whatsapp_calling
                 await whatsapp_calling.handle_calls_webhook(value, db)
+            elif obj == "whatsapp_business_account" and field == "account_update":
+                from app.services import coexistence
+                await coexistence.handle_account_update(entry_id, value, db)
             elif obj == "whatsapp_business_account" or field == "messages":
                 # WhatsApp Cloud API: route by phone_number_id inside metadata
                 phone_number_id = value.get("metadata", {}).get("phone_number_id") or entry_id
@@ -110,7 +115,16 @@ async def receive_webhook(request: Request, db: AsyncSession = Depends(get_db)):
                 if not account:
                     logger.warning("No WPP tenant for phone_number_id=%s", phone_number_id)
                     continue
-                await handle_whatsapp_message(conn, account, value, db)
+                from app.services import coexistence
+                if field == coexistence.FIELD_ECHOES:
+                    await coexistence.handle_echoes(conn, account.id, value, db)
+                elif field in coexistence.BACKGROUND_FIELDS:
+                    # Lotes de contatos/histórico podem ter milhares de itens: grava depois de responder
+                    background.add_task(
+                        coexistence.run_sync_payload, session_factory_for(request.app), conn.id, field, value,
+                    )
+                else:
+                    await handle_whatsapp_message(conn, account, value, db)
             else:
                 # Instagram / other Meta apps: route by page_id (entry.id)
                 account = await _resolve_tenant_by_page_id(entry_id, db)
@@ -677,6 +691,100 @@ async def _push_inbound(db: AsyncSession, conv, lead, text: str | None, media_ty
         logger.warning("Push de mensagem nova falhou (conversa %s): %s", conv.id, exc)
 
 
+def message_content(msg_data: dict) -> tuple[str | None, str | None, str | None, str | None]:
+    """Texto, tipo de mídia, ID da mídia e nome do arquivo de uma mensagem da Cloud API."""
+    msg_type = msg_data.get("type", "text")
+    text_body: str | None = None
+    media_type: str | None = None
+    media_id: str | None = None
+    media_filename: str | None = None
+
+    if msg_type == "text":
+        text_body = msg_data.get("text", {}).get("body")
+    elif msg_type in ("image", "video", "audio", "document", "sticker"):
+        media_type = msg_type
+        text_body = msg_data.get(msg_type, {}).get("caption")
+        media_id = msg_data.get(msg_type, {}).get("id")
+        media_filename = msg_data.get(msg_type, {}).get("filename")
+    elif msg_type == "interactive":
+        # Button reply or list reply
+        interactive = msg_data.get("interactive", {})
+        if interactive.get("type") == "button_reply":
+            text_body = interactive["button_reply"].get("title")
+        elif interactive.get("type") == "list_reply":
+            reply = interactive["list_reply"]
+            text_body = reply.get("title")
+            if reply.get("description"):
+                text_body = f"{text_body} — {reply['description']}"
+    elif msg_type == "button":
+        # Resposta a botão de quick reply de um template
+        text_body = msg_data.get("button", {}).get("text")
+    elif msg_type == "location":
+        loc = msg_data.get("location", {})
+        lat, lng = loc.get("latitude"), loc.get("longitude")
+        place = loc.get("name") or loc.get("address") or "Localização"
+        text_body = f"📍 {place}\nhttps://maps.google.com/?q={lat},{lng}"
+    elif msg_type == "contacts":
+        parts = []
+        for c in msg_data.get("contacts", []):
+            cname = c.get("name", {}).get("formatted_name", "Contato")
+            phones = ", ".join(
+                p.get("phone", "") for p in c.get("phones", []) if p.get("phone")
+            )
+            parts.append(f"{cname} ({phones})" if phones else cname)
+        text_body = "👤 " + "; ".join(parts)
+    elif msg_type == "order":
+        order = msg_data.get("order", {})
+        items = order.get("product_items", [])
+        text_body = f"🛒 Pedido com {len(items)} item(ns) do catálogo"
+    elif msg_type == "unsupported":
+        errors = msg_data.get("errors") or []
+        if any(e.get("code") == 131060 for e in errors):
+            # Número também no app do celular: às vezes a Meta não repassa a mensagem
+            text_body = "[mensagem não disponível aqui — veja no WhatsApp Business do celular]"
+        else:
+            text_body = "[mensagem não suportada pelo WhatsApp Business]"
+    elif msg_type == "media_placeholder":
+        text_body = "[mídia]"
+
+    return text_body, media_type, media_id, media_filename
+
+
+REVOKED_TEXT = "🚫 Mensagem apagada"
+
+
+async def apply_edit_or_revoke(tenant_id: str, msg_data: dict, db: AsyncSession) -> None:
+    """Edição ou exclusão de uma mensagem já gravada (pelo cliente ou pela empresa no app)."""
+    msg_type = msg_data.get("type")
+    info = msg_data.get(msg_type) or {}
+    original_id = info.get("original_message_id")
+    if not original_id:
+        return
+    target = (await db.execute(
+        select(Message).where(Message.message_id == original_id, Message.tenant_id == tenant_id)
+    )).scalar_one_or_none()
+    if not target:
+        return
+    if msg_type == "revoke":
+        target.text = REVOKED_TEXT
+        target.media_type = target.media_url = None
+        target.payload = {**(target.payload or {}), "revoked": True}
+    else:
+        new_text, _, _, _ = message_content(info.get("message") or {})
+        if new_text is not None:
+            target.text = new_text
+        target.payload = {**(target.payload or {}), "edited": True}
+    await db.flush()
+    await ws_manager.broadcast(tenant_id, "message_edited", {
+        "conversation_id": target.conversation_id,
+        "message_db_id": target.id,
+        "text": target.text,
+        "media_type": target.media_type,
+        "media_url": target.media_url,
+        "payload": target.payload,
+    })
+
+
 async def handle_whatsapp_message(
     conn: MetaConnection,
     account: Account,
@@ -800,53 +908,13 @@ async def handle_whatsapp_message(
                     })
             continue
 
-        # Extract text/caption depending on type
-        text_body: str | None = None
-        media_type: str | None = None
-        media_id: str | None = None
-        media_url: str | None = None
-        media_filename: str | None = None
+        # Cliente editou ou apagou uma mensagem: atualiza a original
+        if msg_type in ("edit", "revoke"):
+            await apply_edit_or_revoke(tenant_id, msg_data, db)
+            continue
 
-        if msg_type == "text":
-            text_body = msg_data.get("text", {}).get("body")
-        elif msg_type in ("image", "video", "audio", "document", "sticker"):
-            media_type = msg_type
-            text_body = msg_data.get(msg_type, {}).get("caption")
-            media_id = msg_data.get(msg_type, {}).get("id")
-            media_filename = msg_data.get(msg_type, {}).get("filename")
-        elif msg_type == "interactive":
-            # Button reply or list reply
-            interactive = msg_data.get("interactive", {})
-            if interactive.get("type") == "button_reply":
-                text_body = interactive["button_reply"].get("title")
-            elif interactive.get("type") == "list_reply":
-                reply = interactive["list_reply"]
-                text_body = reply.get("title")
-                if reply.get("description"):
-                    text_body = f"{text_body} — {reply['description']}"
-        elif msg_type == "button":
-            # Resposta a botão de quick reply de um template
-            text_body = msg_data.get("button", {}).get("text")
-        elif msg_type == "location":
-            loc = msg_data.get("location", {})
-            lat, lng = loc.get("latitude"), loc.get("longitude")
-            place = loc.get("name") or loc.get("address") or "Localização"
-            text_body = f"📍 {place}\nhttps://maps.google.com/?q={lat},{lng}"
-        elif msg_type == "contacts":
-            parts = []
-            for c in msg_data.get("contacts", []):
-                cname = c.get("name", {}).get("formatted_name", "Contato")
-                phones = ", ".join(
-                    p.get("phone", "") for p in c.get("phones", []) if p.get("phone")
-                )
-                parts.append(f"{cname} ({phones})" if phones else cname)
-            text_body = "👤 " + "; ".join(parts)
-        elif msg_type == "order":
-            order = msg_data.get("order", {})
-            items = order.get("product_items", [])
-            text_body = f"🛒 Pedido com {len(items)} item(ns) do catálogo"
-        elif msg_type == "unsupported":
-            text_body = "[mensagem não suportada pelo WhatsApp Business]"
+        text_body, media_type, media_id, media_filename = message_content(msg_data)
+        media_url: str | None = None
 
         # Idempotência: a Meta reenvia webhooks — não processar a mesma mensagem 2x
         from app.services.ai_guard import dedupe_message
@@ -878,6 +946,10 @@ async def handle_whatsapp_message(
         lead = await _find_lead(tenant_id, wa_from, db)
         if not lead:
             customer_name = contacts.get(wa_from)
+            if conn.coexistence:
+                # Número também no app do celular: vale o nome salvo nos contatos de lá
+                from app.services.coexistence import contact_name
+                customer_name = await contact_name(db, tenant_id, wa_from) or customer_name
             lead = Lead(
                 id=str(uuid.uuid4()),
                 account_id=tenant_id,

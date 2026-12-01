@@ -208,7 +208,7 @@ export default function WhatsApp() {
 
   // ---- Janela de 24h ----
   const windowInfo = useMemo(() => {
-    const lastInbound = [...messages].reverse().find((m) => m.direction === 'inbound')
+    const lastInbound = [...messages].reverse().find((m) => m.direction === 'inbound' && !m.payload?.history)
     if (!lastInbound) return { open: false, remainingMs: 0, neverOpened: true }
     const elapsed = nowTick - new Date(lastInbound.created_at).getTime()
     return { open: elapsed < WINDOW_MS, remainingMs: Math.max(0, WINDOW_MS - elapsed), neverOpened: false }
@@ -309,6 +309,14 @@ export default function WhatsApp() {
             const key = data.from === 'agent' ? 'agent_reaction' : 'customer_reaction'
             setMessages((prev) => prev.map((m) =>
               m.id === data.message_db_id ? { ...m, payload: { ...m.payload, [key]: data.emoji } } : m,
+            ))
+          }
+        } else if (event === 'message_edited') {
+          if (data.conversation_id === selectedIdRef.current) {
+            setMessages((prev) => prev.map((m) =>
+              m.id === data.message_db_id
+                ? { ...m, text: data.text, media_type: data.media_type, media_url: data.media_url, payload: data.payload }
+                : m,
             ))
           }
         } else if (event === 'call_updated') {
@@ -746,6 +754,12 @@ export default function WhatsApp() {
                             <p className="text-[13px] whitespace-pre-wrap break-words">{m.text}</p>
                           )}
                           <div className={`flex items-center gap-1 justify-end mt-0.5 ${out ? 'text-white/60' : 'text-ink-4'}`}>
+                            {m.sender === 'whatsapp_app' && (
+                              <span className="text-[10px]" title={t('Enviada pelo app WhatsApp Business do celular', 'Sent from the WhatsApp Business phone app')}>
+                                {t('pelo celular', 'from phone')} ·
+                              </span>
+                            )}
+                            {m.payload?.edited && <span className="text-[10px]">{t('editada', 'edited')} ·</span>}
                             <span className="text-[10px]">{fmtTime(m.created_at)}</span>
                             {out && <MsgStatus status={m.status} error={m.payload?.error} />}
                           </div>

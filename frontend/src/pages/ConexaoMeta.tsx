@@ -45,7 +45,24 @@ interface Connection {
   expires_at: string | null
   scopes: string[]
   created_at: string
+  /** WhatsApp: o número continua no app WhatsApp Business do celular */
+  coexistence?: boolean
+  sync?: WaSync | null
 }
+
+/** Importação de contatos e conversas do app do celular (coexistência) */
+interface WaSync {
+  history: 'pending' | 'running' | 'done' | 'declined' | 'error'
+  history_progress: number | null
+  history_error: string | null
+  contacts: 'pending' | 'requested' | 'error'
+  contacts_count: number
+  contacts_error: string | null
+  can_retry: boolean
+  disconnected: { event: string; reason: string | null } | null
+}
+
+type WaMode = 'app' | 'new'
 
 type T = (pt: string, en: string) => string
 
@@ -88,8 +105,8 @@ function providers(t: T): ProviderInfo[] {
       label: 'WhatsApp Business',
       icon: '💬',
       description: t(
-        'Conecte seu número pelo Cadastro Incorporado da Meta para atender clientes e enviar templates aprovados.',
-        "Connect your number through Meta's Embedded Signup to serve customers and send approved templates.",
+        'Conecte o número que você já usa no WhatsApp Business do celular (ele continua no app) ou um número novo só para o Prospecta.',
+        'Connect the number you already use on the WhatsApp Business app (it stays on the phone) or a new number just for Prospecta.',
       ),
     },
     {
@@ -154,6 +171,130 @@ function BusinessVerificationNotice() {
   )
 }
 
+/** Número no app do celular e no Prospecta: o que foi importado e o que não funciona nesse modo. */
+function CoexistenceStatus({ conn, onRetry, retrying }: { conn: Connection; onRetry: () => void; retrying: boolean }) {
+  const { t } = useI18n()
+  const sync = conn.sync
+  if (!sync) return null
+  let history: string
+  let tone = 'text-ink-3'
+  if (sync.history === 'done') {
+    history = t('Conversas dos últimos 6 meses copiadas para o Prospecta.', 'Conversations from the last 6 months copied to Prospecta.')
+  } else if (sync.history === 'running') {
+    history = sync.history_progress != null
+      ? t(`Copiando suas conversas do celular… ${sync.history_progress}%`, `Copying your phone conversations… ${sync.history_progress}%`)
+      : t('Copiando suas conversas do celular… Deixe o WhatsApp Business aberto no celular por alguns minutos.', 'Copying your phone conversations… Keep WhatsApp Business open on your phone for a few minutes.')
+  } else if (sync.history === 'declined') {
+    history = t('As conversas antigas não foram copiadas: o compartilhamento do histórico foi recusado no app. As novas aparecem normalmente.', "Old conversations weren't copied: history sharing was declined in the app. New ones show up normally.")
+  } else if (sync.history === 'error') {
+    history = t(`A Meta não aceitou copiar as conversas antigas: ${sync.history_error ?? ''}`, `Meta didn't accept copying old conversations: ${sync.history_error ?? ''}`)
+    tone = 'text-amber-300'
+  } else {
+    history = t('As conversas antigas ainda não foram pedidas à Meta.', "Old conversations haven't been requested from Meta yet.")
+  }
+  return (
+    <div className="mt-4 rounded-lg border border-emerald-400/15 bg-emerald-500/[0.05] px-4 py-3 text-xs space-y-1.5">
+      <p className="font-semibold text-emerald-300">
+        {t('Também no app WhatsApp Business do celular', 'Also on the WhatsApp Business phone app')}
+      </p>
+      <p className="text-ink-3">
+        {t(
+          'O que chega e o que você responde pelo celular aparece aqui também. Quando alguém responde pelo celular, a IA pausa naquela conversa.',
+          'What comes in and what you reply from the phone shows up here too. When someone replies from the phone, the AI pauses in that conversation.',
+        )}
+      </p>
+      <p className={tone}>{history}</p>
+      {sync.contacts_count > 0 && (
+        <p className="text-ink-3">
+          {t(`${sync.contacts_count} contatos do celular usados para dar nome aos leads.`, `${sync.contacts_count} phone contacts used to name leads.`)}
+        </p>
+      )}
+      {sync.contacts === 'error' && (
+        <p className="text-amber-300">{t(`A Meta não aceitou copiar os contatos: ${sync.contacts_error ?? ''}`, `Meta didn't accept copying contacts: ${sync.contacts_error ?? ''}`)}</p>
+      )}
+      {sync.can_retry && (
+        <button
+          onClick={onRetry}
+          disabled={retrying}
+          className="mt-1 px-3 py-1.5 bg-white/[0.06] border border-white/[0.1] text-ink-2 rounded-lg text-xs font-medium hover:bg-white/[0.1] disabled:opacity-50"
+        >
+          {retrying ? t('Pedindo…', 'Requesting…') : t('Tentar copiar de novo', 'Try copying again')}
+        </button>
+      )}
+      <p className="text-ink-5">
+        {t(
+          'Neste modo a Meta não faz ligações pela API (elas continuam pelo celular), e o envio fica limitado a 20 mensagens por segundo. Abra o app no celular pelo menos a cada 14 dias para a conexão não cair.',
+          "In this mode Meta doesn't place calls through the API (they keep working on the phone), and sending is limited to 20 messages per second. Open the app on the phone at least every 14 days so the connection doesn't drop.",
+        )}
+      </p>
+    </div>
+  )
+}
+
+/** Antes de abrir o cadastro da Meta: número que continua no app ou número novo só na API. */
+function WhatsAppModeDialog({ onPick, onClose }: { onPick: (mode: WaMode) => void; onClose: () => void }) {
+  const { t } = useI18n()
+  const changes = [
+    t('Suas conversas e contatos continuam no celular.', 'Your chats and contacts stay on the phone.'),
+    t('Grupos não aparecem no Prospecta.', "Groups don't show up in Prospecta."),
+    t('No app, mensagens temporárias e de visualização única são desligadas, e as listas de transmissão ficam só para leitura.', 'In the app, disappearing and view-once messages are turned off, and broadcast lists become read-only.'),
+    t('Os aparelhos conectados (WhatsApp Web, computador) são desconectados: é só conectar de novo. O WhatsApp para Windows não funciona nesse modo.', 'Linked devices (WhatsApp Web, desktop) are disconnected: just link them again. WhatsApp for Windows does not work in this mode.'),
+    t('Ligações continuam só pelo celular.', 'Calls keep working only on the phone.'),
+  ]
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center max-lg:[align-items:safe_center] max-lg:overflow-y-auto max-lg:py-4 bg-black/60 backdrop-blur-sm px-4">
+      <div className="bg-card border border-white/[0.08] rounded-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto p-6 space-y-4">
+        <div>
+          <h3 className="text-ink font-semibold text-base">{t('Como você quer conectar o WhatsApp?', 'How do you want to connect WhatsApp?')}</h3>
+          <p className="text-ink-4 text-xs mt-1">{t('Nas duas opções a janela da Meta abre em seguida.', "In both options Meta's window opens next.")}</p>
+        </div>
+
+        <button
+          onClick={() => onPick('app')}
+          className="w-full text-left rounded-xl border border-emerald-400/30 bg-emerald-500/[0.06] hover:bg-emerald-500/[0.1] p-4 transition-colors"
+        >
+          <p className="text-ink font-semibold text-sm">
+            {t('Já uso o WhatsApp Business no celular', 'I already use WhatsApp Business on my phone')}
+            <span className="ml-2 text-[10px] font-semibold uppercase tracking-wide text-emerald-300">{t('Continua no app', 'Stays on the app')}</span>
+          </p>
+          <p className="text-ink-3 text-xs mt-1.5">
+            {t(
+              'O número continua funcionando no app do celular e passa a aparecer também no Prospecta. As conversas dos últimos 6 meses são copiadas para cá, se você permitir no app.',
+              'The number keeps working on the phone app and also shows up in Prospecta. Conversations from the last 6 months are copied here, if you allow it in the app.',
+            )}
+          </p>
+          <ul className="mt-2 space-y-1 text-ink-4 text-[11px] list-disc pl-4">
+            {changes.map((c) => <li key={c}>{c}</li>)}
+          </ul>
+          <p className="text-ink-5 text-[11px] mt-2">
+            {t(
+              'Precisa do app WhatsApp Business (não o WhatsApp comum) atualizado. A Meta manda uma mensagem no app: toque em Conectar e confirme por lá.',
+              'Requires the WhatsApp Business app (not regular WhatsApp), up to date. Meta sends a message in the app: tap Connect and confirm there.',
+            )}
+          </p>
+        </button>
+
+        <button
+          onClick={() => onPick('new')}
+          className="w-full text-left rounded-xl border border-white/[0.08] bg-white/[0.02] hover:bg-white/[0.05] p-4 transition-colors"
+        >
+          <p className="text-ink font-semibold text-sm">{t('Número novo, só no Prospecta', 'New number, only in Prospecta')}</p>
+          <p className="text-ink-3 text-xs mt-1.5">
+            {t(
+              'Para um número que não está em nenhum WhatsApp. Ele funciona só pelo Prospecta (sem o app no celular), com ligações pelo navegador.',
+              "For a number that isn't on any WhatsApp. It works only through Prospecta (no phone app), with calls in the browser.",
+            )}
+          </p>
+        </button>
+
+        <button onClick={onClose} className="w-full py-2 text-ink-5 text-xs hover:text-ink-3">
+          {t('Cancelar', 'Cancel')}
+        </button>
+      </div>
+    </div>
+  )
+}
+
 export default function ConexaoMeta() {
   const { t, locale } = useI18n()
   const PROVIDERS = providers(t)
@@ -188,14 +329,16 @@ export default function ConexaoMeta() {
   const [connecting, setConnecting] = useState<Provider | null>(null)
   const [disconnecting, setDisconnecting] = useState<string | null>(null)
   const [error, setError] = useState('')
-  const [modal, setModal] = useState<{ state: ModalState; provider: Provider | null; username?: string }>({
+  const [modal, setModal] = useState<{ state: ModalState; provider: Provider | null; username?: string; coexistence?: boolean }>({
     state: null,
     provider: null,
   })
   const [waError, setWaError] = useState('')
+  const [waChooser, setWaChooser] = useState(false)
+  const [retryingSync, setRetryingSync] = useState(false)
 
   const waCode = useRef<string | null>(null)
-  const waPayload = useRef<{ waba_id?: string; phone_number_id?: string; business_id?: string } | null>(null)
+  const waPayload = useRef<{ waba_id?: string; phone_number_id?: string; business_id?: string; coexistence?: boolean } | null>(null)
   const waCompleting = useRef(false)
 
   useEffect(() => {
@@ -237,11 +380,13 @@ export default function ConexaoMeta() {
         setConnecting(null)
         setModal({ state: null, provider: null })
       } else if (typeof data.event === 'string' && data.event.startsWith('FINISH')) {
-        // FINISH ou FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING: temos WABA + número
+        // FINISH: número novo na API. FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING: número que
+        // continua no app do celular (a Meta pode não mandar o phone_number_id; o servidor busca).
         waPayload.current = {
           waba_id: data.data?.waba_id,
           phone_number_id: data.data?.phone_number_id,
           business_id: data.data?.business_id,
+          coexistence: data.event === 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING',
         }
         tryCompleteEmbeddedSignup()
       }
@@ -253,17 +398,19 @@ export default function ConexaoMeta() {
 
   async function tryCompleteEmbeddedSignup() {
     if (waCompleting.current) return
-    if (!waCode.current || !waPayload.current?.waba_id || !waPayload.current?.phone_number_id) return
+    const payload = waPayload.current
+    if (!waCode.current || !payload?.waba_id || (!payload.phone_number_id && !payload.coexistence)) return
     waCompleting.current = true
     try {
       await api.post('/whatsapp/embedded-signup/complete', {
         code: waCode.current,
-        waba_id: waPayload.current.waba_id,
-        phone_number_id: waPayload.current.phone_number_id,
-        business_id: waPayload.current.business_id,
+        waba_id: payload.waba_id,
+        phone_number_id: payload.phone_number_id || null,
+        business_id: payload.business_id,
+        coexistence: !!payload.coexistence,
       })
       setConnecting(null)
-      setModal({ state: 'success', provider: 'whatsapp' })
+      setModal({ state: 'success', provider: 'whatsapp', coexistence: !!payload.coexistence })
       loadConnections()
     } catch (err: any) {
       setWaError(apiError(err, t('Erro ao finalizar a conexão do WhatsApp.', 'Failed to complete the WhatsApp connection.')))
@@ -284,7 +431,8 @@ export default function ConexaoMeta() {
     setup: Record<string, any>
   }
 
-  async function handleConnectWhatsApp() {
+  async function handleConnectWhatsApp(mode: WaMode) {
+    setWaChooser(false)
     setError('')
     setWaError('')
     setConnecting('whatsapp')
@@ -311,7 +459,8 @@ export default function ConexaoMeta() {
           extras: {
             // Preenchimento automático com os dados do tenant (nome, e-mail)
             setup: data.setup ?? {},
-            featureType: '',
+            // Coexistência: o número continua no app WhatsApp Business do celular
+            featureType: mode === 'app' ? 'whatsapp_business_app_onboarding' : '',
             sessionInfoVersion: data.session_info_version || '3',
             version: data.version || 'v4',
           },
@@ -355,7 +504,7 @@ export default function ConexaoMeta() {
 
   async function handleConnect(provider: Provider) {
     if (provider === 'whatsapp') {
-      await handleConnectWhatsApp()
+      setWaChooser(true)
       return
     }
 
@@ -422,9 +571,36 @@ export default function ConexaoMeta() {
     }
   }
 
+  async function retrySync() {
+    setRetryingSync(true)
+    setWaError('')
+    try {
+      await api.post('/whatsapp/coexistence/sync')
+      await loadConnections()
+    } catch (err: any) {
+      setWaError(apiError(err, t('Não foi possível pedir a cópia de novo.', 'Could not request the copy again.')))
+    } finally {
+      setRetryingSync(false)
+    }
+  }
+
+  // Enquanto a Meta manda as conversas antigas, atualiza o progresso
+  const syncRunning = connections.some(c => c.coexistence && c.status === 'active' && c.sync?.history === 'running')
+  useEffect(() => {
+    if (!syncRunning) return
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') loadConnections()
+    }, 15000)
+    return () => window.clearInterval(id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [syncRunning])
+
   async function handleDisconnect(connection: Connection) {
     const label = PROVIDERS.find(p => p.key === connection.provider)?.label
-    if (!confirm(t(
+    if (!confirm(connection.coexistence ? t(
+      'Desconectar o WhatsApp do Prospecta? O número continua no app do celular. Para encerrar a ligação com a Meta também no app, vá em Configurações > Conta > Plataforma Business > Desconectar.',
+      'Disconnect WhatsApp from Prospecta? The number stays on the phone app. To also end the Meta link in the app, go to Settings > Account > Business Platform > Disconnect.',
+    ) : t(
       `Desconectar ${label}? O acesso será revogado na Meta e o token apagado.`,
       `Disconnect ${label}? Access will be revoked at Meta and the token deleted.`,
     ))) return
@@ -530,7 +706,7 @@ export default function ConexaoMeta() {
                 </div>
 
                 <div className="flex gap-2 flex-shrink-0 max-sm:w-full max-sm:justify-end">
-                  {isConnected && key === 'whatsapp' && (
+                  {isConnected && key === 'whatsapp' && !conn.coexistence && (
                     <button
                       onClick={() => { setShowRegister(true); setRegisterMsg(null); setPin('') }}
                       title={t('Necessário uma vez antes do primeiro envio (erro 133010)', 'Required once before the first send (error 133010)')}
@@ -558,8 +734,19 @@ export default function ConexaoMeta() {
                   )}
                 </div>
               </div>
+              {key === 'whatsapp' && conn?.status === 'revoked' && conn.sync?.disconnected && (
+                <p className="mt-3 text-xs text-amber-300">
+                  {t(
+                    'O número foi desconectado pelo app do celular ou pela Meta (por exemplo, o app ficou mais de 14 dias sem abrir). Conecte de novo para voltar a receber as mensagens aqui.',
+                    'The number was disconnected from the phone app or by Meta (for example, the app went more than 14 days without being opened). Connect again to receive messages here.',
+                  )}
+                </p>
+              )}
+              {key === 'whatsapp' && isConnected && conn.coexistence && (
+                <CoexistenceStatus conn={conn} onRetry={retrySync} retrying={retryingSync} />
+              )}
               {key === 'whatsapp' && <BusinessVerificationNotice />}
-              {key === 'whatsapp' && isConnected && <CallingSettingsPanel />}
+              {key === 'whatsapp' && isConnected && !conn.coexistence && <CallingSettingsPanel />}
               </div>
             )
           })}
@@ -601,6 +788,8 @@ export default function ConexaoMeta() {
           </form>
         </div>
       )}
+
+      {waChooser && <WhatsAppModeDialog onPick={handleConnectWhatsApp} onClose={() => setWaChooser(false)} />}
 
       {/* Modal de conexão OAuth / Embedded Signup */}
       {modal.state !== null && modal.provider && (() => {
@@ -662,7 +851,12 @@ export default function ConexaoMeta() {
                       <p className="text-indigo-400 text-sm font-medium mb-1">@{modal.username}</p>
                     )}
                     <p className="text-ink-4 text-xs mb-6">
-                      {isWa
+                      {isWa && modal.coexistence
+                        ? t(
+                          'Seu número continua no app do celular e agora aparece também aqui. Estamos copiando suas conversas e contatos: deixe o WhatsApp Business aberto no celular por alguns minutos.',
+                          'Your number stays on the phone app and now also shows up here. We are copying your chats and contacts: keep WhatsApp Business open on your phone for a few minutes.',
+                        )
+                        : isWa
                         ? t('Seu número está pronto para enviar e receber mensagens.', 'Your number is ready to send and receive messages.')
                         : modal.provider === 'ads'
                           ? t('Sua conta de anúncios está pronta para criar e acompanhar campanhas.', 'Your ad account is ready to create and track campaigns.')

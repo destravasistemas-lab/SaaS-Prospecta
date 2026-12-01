@@ -43,6 +43,7 @@ import app.models.ads_sync          # noqa: F401
 import app.models.whatsapp_call     # noqa: F401
 import app.models.queue             # noqa: F401
 import app.models.push              # noqa: F401
+import app.models.wa_contact        # noqa: F401
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -148,6 +149,9 @@ _MIGRATIONS = [
     "ALTER TABLE billing_payments ADD COLUMN IF NOT EXISTS pix_automatic BOOLEAN NOT NULL DEFAULT FALSE",
     "ALTER TABLE billing_payments ADD COLUMN IF NOT EXISTS card_refused BOOLEAN NOT NULL DEFAULT FALSE",
     "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS pix_auto_status VARCHAR(20)",
+    # WhatsApp no app do celular e na API ao mesmo tempo (coexistência)
+    "ALTER TABLE meta_connections ADD COLUMN IF NOT EXISTS coexistence BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE meta_connections ADD COLUMN IF NOT EXISTS sync_state JSON",
     # IA da plataforma: quem já tinha chave própria continua usando a dela
     "ALTER TABLE ai_configs ADD COLUMN IF NOT EXISTS use_own_key BOOLEAN",
     "UPDATE ai_configs SET use_own_key = (gemini_api_key_encrypted IS NOT NULL) WHERE use_own_key IS NULL",

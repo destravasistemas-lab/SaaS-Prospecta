@@ -165,7 +165,11 @@ async def _send_batch(db, job: BroadcastJob) -> int:
         else:
             to_send.append((r, values))
 
-    sem = asyncio.Semaphore(max(1, settings.broadcast_send_concurrency))
+    concurrency = settings.broadcast_send_concurrency
+    if conn.coexistence:
+        from app.services.coexistence import SEND_CONCURRENCY
+        concurrency = min(concurrency, SEND_CONCURRENCY)
+    sem = asyncio.Semaphore(max(1, concurrency))
     results = await asyncio.gather(*[
         _send_one(token, conn.phone_number_id, job, r, values, sem) for r, values in to_send
     ])

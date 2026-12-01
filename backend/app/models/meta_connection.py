@@ -56,6 +56,10 @@ class MetaConnection(Base):
     scopes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     status: Mapped[str] = mapped_column(String(20), nullable=False, default=STATUS_ACTIVE)
+    # WhatsApp: o número continua no app WhatsApp Business do celular (coexistência)
+    coexistence: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Coexistência: pedidos de importação de contatos/histórico, progresso e recusa
+    sync_state: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )

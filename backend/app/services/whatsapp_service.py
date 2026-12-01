@@ -328,6 +328,30 @@ async def get_phone_number_info(
     )
 
 
+async def list_phone_numbers(token: str, waba_id: str) -> list[dict]:
+    """Números do WABA (a coexistência pode não mandar o phone_number_id no fim do cadastro)."""
+    data = await _request(
+        "GET",
+        f"{settings.meta_graph_url}/{waba_id}/phone_numbers",
+        headers={"Authorization": f"Bearer {token}"},
+        params={"fields": "id,display_phone_number"},
+    )
+    return data.get("data") or []
+
+
+async def request_smb_sync(token: str, phone_number_id: str, sync_type: str) -> dict:
+    """
+    Coexistência: pede à Meta os contatos (smb_app_state_sync) ou o histórico (history)
+    do app WhatsApp Business. Os dados chegam por webhook. Cada tipo só pode ser pedido uma vez.
+    """
+    return await _request(
+        "POST",
+        f"{settings.meta_graph_url}/{phone_number_id}/smb_app_data",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"messaging_product": "whatsapp", "sync_type": sync_type},
+    )
+
+
 # ---------------------------------------------------------------------------
 # Chamadas de voz (Calling API)
 # ---------------------------------------------------------------------------

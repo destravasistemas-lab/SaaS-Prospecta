@@ -80,6 +80,7 @@ async def _last_inbound_at(conv_id: str, db: AsyncSession) -> datetime | None:
         select(Message.created_at).where(
             Message.conversation_id == conv_id,
             Message.direction == "inbound",
+            Message.is_within_24h_window.is_(True),  # histórico importado do app não abre a janela
         ).order_by(desc(Message.created_at)).limit(1)
     )
     row = result.first()

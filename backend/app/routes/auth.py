@@ -18,6 +18,7 @@ from app.models.meta_connection import (
     STATUS_ACTIVE, STATUS_REVOKED,
 )
 from app.schemas.auth import MetaAuthUrlResponse, MetaCallbackResponse
+from app.services import coexistence
 from app.services.ads_sync import delete_snapshots
 from app.schemas import OnboardingStatusResponse, SelectPlanRequest
 from app.services.meta_token_service import (
@@ -466,6 +467,8 @@ def _serialize_connection(c: MetaConnection) -> dict:
         "expires_at": c.expires_at.isoformat() if c.expires_at else None,
         "scopes": c.scopes.split(",") if c.scopes else [],
         "created_at": c.created_at.isoformat(),
+        "coexistence": bool(c.coexistence),
+        "sync": coexistence.sync_summary(c),
     }
 
 

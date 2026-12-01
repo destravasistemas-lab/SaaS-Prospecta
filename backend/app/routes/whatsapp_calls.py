@@ -76,6 +76,8 @@ class CallingSettingsIn(BaseModel):
 
 class CallingSettingsOut(BaseModel):
     connected: bool
+    # Número também no app do celular: a Meta não faz ligações pela API nele
+    coexistence: bool = False
     enabled: bool = False
     messaging_limit: str | None = None
     meets_messaging_limit: bool | None = None
@@ -187,7 +189,19 @@ async def get_calling_settings(
     conn = await _find_conn(current_user.tenant_id, db)
     if not conn or not conn.phone_number_id:
         return CallingSettingsOut(connected=False)
+    if conn.coexistence:
+        return CallingSettingsOut(connected=True, coexistence=True)
     return await _calling_settings_out(conn)
+
+
+def _require_api_calls(conn: MetaConnection) -> None:
+    if conn.coexistence:
+        raise HTTPException(400, t(
+            "Este número também está no app WhatsApp Business do celular, e a Meta não faz ligações "
+            "pela API nesse modo. As ligações continuam pelo celular.",
+            "This number is also on the WhatsApp Business app, and Meta doesn't support API calls in "
+            "that mode. Calls keep working on the phone.",
+        ))
 
 
 @router.put("/calling/settings", response_model=CallingSettingsOut)
@@ -199,6 +213,8 @@ async def update_calling_settings(
     if current_user.role != "admin":
         raise HTTPException(403, t("Apenas admins podem alterar as ligações.", "Only admins can change calling settings."))
     conn = await _conn_or_404(current_user.tenant_id, db)
+    if body.enabled:
+        _require_api_calls(conn)
     token = _token(conn)
 
     calling: dict = {"status": "ENABLED" if body.enabled else "DISABLED"}
@@ -553,6 +569,7 @@ async def start_outbound_call(
     lead = await _lead_or_404(body.lead_id, current_user.tenant_id, db)
     _require_consent(lead)
     conn = await _conn_or_404(current_user.tenant_id, db)
+    _require_api_calls(conn)
     token = _token(conn)
 
     now = datetime.now(timezone.utc)

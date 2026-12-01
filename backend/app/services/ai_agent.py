@@ -403,7 +403,8 @@ async def _load_history(db: AsyncSession, conversation_id: str) -> dict:
     last_ai_key = (ai_out[-1].created_at, ai_out[-1].id) if ai_out else None
     pending = [
         m for m in customer
-        if last_ai_key is None or (m.created_at, m.id) > last_ai_key
+        if (last_ai_key is None or (m.created_at, m.id) > last_ai_key)
+        and not (m.payload or {}).get("history")
     ]
 
     last_inbound = customer[-1] if customer else None
