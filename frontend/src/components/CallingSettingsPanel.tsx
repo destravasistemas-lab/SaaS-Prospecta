@@ -30,6 +30,17 @@ const toInput = (time: string) => `${time.slice(0, 2)}:${time.slice(2)}`
 const fromInput = (time: string) => time.replace(':', '')
 
 /** Toggle "Receber ligações" e horário de atendimento do número (Conexões Meta → WhatsApp). */
+/** TIER_250 -> "250"; o código da Meta não diz nada para quem usa o painel. */
+function messagingLimitLabel(tier: string | null | undefined, t: (pt: string, en: string) => string): string {
+  const labels: Record<string, string> = {
+    TIER_50: '50', TIER_250: '250', TIER_1K: '1.000', TIER_2K: '2.000',
+    TIER_10K: '10.000', TIER_100K: '100.000',
+  }
+  if (!tier) return '?'
+  if (tier === 'TIER_UNLIMITED') return t('ilimitados', 'unlimited')
+  return labels[tier] ?? tier.replace(/^TIER_/, '')
+}
+
 export default function CallingSettingsPanel() {
   const { t, locale } = useI18n()
   const { enabled: callingOn, isAdmin } = useCalls()
@@ -120,6 +131,9 @@ export default function CallingSettingsPanel() {
   if (!callingOn) return null
 
   const readOnly = !isAdmin || saving || !settings?.connected
+  // Abaixo de 2.000 contatos/dia a Meta não liga as ligações: o botão só serve para desligar
+  const belowLimit = settings?.meets_messaging_limit === false
+  const limitLabel = messagingLimitLabel(settings?.messaging_limit, t)
 
   return (
     <div className="mt-4 pt-4 border-t border-white/[0.06] space-y-3">
@@ -138,7 +152,7 @@ export default function CallingSettingsPanel() {
           role="switch"
           aria-checked={!!settings?.enabled}
           aria-label={t('Receber ligações', 'Receive calls')}
-          disabled={readOnly}
+          disabled={readOnly || (belowLimit && !settings?.enabled)}
           onClick={() => settings && save({ enabled: !settings.enabled })}
           className={`relative shrink-0 w-10 h-5 rounded-full transition-colors disabled:opacity-50 ${settings?.enabled ? 'bg-emerald-500' : 'bg-white/[0.12]'}`}
         >
@@ -150,13 +164,24 @@ export default function CallingSettingsPanel() {
         <p className="text-[11px] text-ink-4">{t('Só um admin da conta pode alterar.', 'Only an account admin can change this.')}</p>
       )}
 
-      {settings?.meets_messaging_limit === false && (
-        <p className="text-[11px] text-amber-400/90 bg-amber-900/15 border border-amber-500/20 rounded-lg px-3 py-2">
-          {t(
-            `A Meta só ativa ligações com limite de 2.000 destinatários por dia ou mais. O limite atual é ${settings.messaging_limit}.`,
-            `Meta only enables calling with a limit of 2,000 recipients per day or more. The current limit is ${settings.messaging_limit}.`,
-          )}
-        </p>
+      {belowLimit && (
+        <div className="text-[11px] text-amber-200/90 bg-amber-900/15 border border-amber-500/20 rounded-lg px-3 py-2 space-y-1">
+          <p className="font-semibold text-amber-300">
+            {t('As ligações ainda não estão liberadas para este número', 'Calls are not available for this number yet')}
+          </p>
+          <p>
+            {t(
+              `A Meta só libera ligações quando a empresa pode iniciar conversas com pelo menos 2.000 contatos por dia. Hoje o seu limite é de ${limitLabel} contatos por dia.`,
+              `Meta only enables calls when the business can start conversations with at least 2,000 contacts a day. Your current limit is ${limitLabel} contacts a day.`,
+            )}
+          </p>
+          <p>
+            {t(
+              'Para subir: verifique a empresa no Meta Business (aviso acima) ou entregue templates de boa qualidade para 2.000 contatos diferentes em 30 dias. A Meta analisa e libera.',
+              'To raise it: verify your business in Meta Business (notice above) or deliver good-quality templates to 2,000 different contacts within 30 days. Meta reviews and raises it.',
+            )}
+          </p>
+        </div>
       )}
 
       {settings?.restrictions.map((r) => (

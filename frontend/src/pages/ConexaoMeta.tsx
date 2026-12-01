@@ -149,14 +149,20 @@ function BusinessVerificationNotice() {
       </p>
       <p>
         {t(
-          'O número conecta sem a verificação, mas a Meta limita: mensagens que a empresa inicia (disparos, templates e follow-ups) chegam a no máximo 250 contatos diferentes a cada 24 horas, e o portfólio pode ter até 2 números.',
-          'The number connects without verification, but Meta sets limits: messages your business starts (broadcasts, templates and follow-ups) reach at most 250 different contacts every 24 hours, and the portfolio can have up to 2 numbers.',
+          'O número conecta sem a verificação, mas a Meta limita: mensagens que a empresa inicia (disparos, templates e follow-ups) chegam a no máximo 250 contatos diferentes a cada 24 horas, somando todos os números do portfólio, e o portfólio pode ter até 2 números.',
+          'The number connects without verification, but Meta sets limits: messages your business starts (broadcasts, templates and follow-ups) reach at most 250 different contacts every 24 hours, across all numbers in the portfolio, and the portfolio can have up to 2 numbers.',
         )}
       </p>
       <p>
         {t(
-          'Com o portfólio verificado, o limite sobe para 2.000 contatos por dia (depois aumenta sozinho se a qualidade for boa) e até 20 números. Responder quem te chamou não conta no limite.',
-          'With a verified portfolio, the limit goes up to 2,000 contacts a day (then rises by itself if quality is good) and up to 20 numbers. Replying to people who message you does not count toward the limit.',
+          'Com a empresa verificada, a Meta confere a qualidade das mensagens e sobe o limite para 2.000 contatos por dia e até 20 números. Depois ele sobe sozinho (10 mil, 100 mil, ilimitado) quando a qualidade é boa e você usa pelo menos metade do limite em 7 dias. Responder quem te chamou não conta no limite.',
+          'With a verified business, Meta checks message quality and raises the limit to 2,000 contacts a day and up to 20 numbers. After that it rises by itself (10K, 100K, unlimited) when quality is good and you use at least half the limit within 7 days. Replying to people who message you does not count toward the limit.',
+        )}
+      </p>
+      <p>
+        {t(
+          'Sem verificar também dá para chegar a 2.000: entregue templates de boa qualidade para 2.000 contatos diferentes em 30 dias.',
+          'You can also reach 2,000 without verifying: deliver good-quality templates to 2,000 different contacts within 30 days.',
         )}
       </p>
       <a
@@ -255,7 +261,7 @@ function WhatsAppModeDialog({ onPick, onClose }: { onPick: (mode: WaMode) => voi
         >
           <p className="text-ink font-semibold text-sm">
             {t('Já uso o WhatsApp Business no celular', 'I already use WhatsApp Business on my phone')}
-            <span className="ml-2 text-[10px] font-semibold uppercase tracking-wide text-emerald-300">{t('Continua no app', 'Stays on the app')}</span>
+            <span className="ml-2 text-[10px] font-semibold uppercase tracking-wide text-emerald-300">{t('Recomendado', 'Recommended')}</span>
           </p>
           <p className="text-ink-3 text-xs mt-1.5">
             {t(
@@ -274,22 +280,21 @@ function WhatsAppModeDialog({ onPick, onClose }: { onPick: (mode: WaMode) => voi
           </p>
         </button>
 
-        <button
-          onClick={() => onPick('new')}
-          className="w-full text-left rounded-xl border border-white/[0.08] bg-white/[0.02] hover:bg-white/[0.05] p-4 transition-colors"
-        >
-          <p className="text-ink font-semibold text-sm">{t('Número novo, só no Prospecta', 'New number, only in Prospecta')}</p>
-          <p className="text-ink-3 text-xs mt-1.5">
-            {t(
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <button
+            onClick={() => onPick('new')}
+            title={t(
               'Para um número que não está em nenhum WhatsApp. Ele funciona só pelo Prospecta (sem o app no celular), com ligações pelo navegador.',
               "For a number that isn't on any WhatsApp. It works only through Prospecta (no phone app), with calls in the browser.",
             )}
-          </p>
-        </button>
-
-        <button onClick={onClose} className="w-full py-2 text-ink-5 text-xs hover:text-ink-3">
-          {t('Cancelar', 'Cancel')}
-        </button>
+            className="text-left text-xs text-ink-4 underline decoration-white/20 underline-offset-2 hover:text-ink-2"
+          >
+            {t('Prefiro um número só no Prospecta (sem o app, com ligações pelo navegador)', 'I prefer a number only in Prospecta (no app, with calls in the browser)')}
+          </button>
+          <button onClick={onClose} className="ml-auto text-ink-5 text-xs hover:text-ink-3">
+            {t('Cancelar', 'Cancel')}
+          </button>
+        </div>
       </div>
     </div>
   )
