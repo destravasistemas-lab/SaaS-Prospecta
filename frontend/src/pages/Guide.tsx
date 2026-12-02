@@ -207,7 +207,7 @@ function groups(t: T, callingOn: boolean, superAdmin: boolean): Group[] {
           ),
           steps: [
             t('Em Leads, clique em "Sem opt-in" para registrar o consentimento. A data e a origem ficam salvas.', 'In Leads, click "No opt-in" to record consent. The date and source are saved.'),
-            t('Na importação por CSV, inclua a coluna opt_in com sim ou não.', 'When importing a CSV, include an opt_in column with yes or no.'),
+            t('Na importação por planilha, inclua a coluna opt_in com sim ou não.', 'When importing a spreadsheet, include an opt_in column with yes or no.'),
             t('Ao enviar um template no chat, marque a confirmação de opt-in.', 'When sending a template in the chat, tick the opt-in confirmation.'),
             t('Se o cliente enviar SAIR, PARAR ou STOP, o opt-out é automático e ele recebe uma confirmação. VOLTAR ou START reativa.', 'If the customer sends STOP (or SAIR/PARAR), opt-out is automatic and they get a confirmation. START (or VOLTAR) reactivates.'),
           ],
@@ -228,7 +228,7 @@ function groups(t: T, callingOn: boolean, superAdmin: boolean): Group[] {
             'Send an approved template to many contacts at once: campaigns, announcements and customer win-back.',
           ),
           steps: [
-            t('Em Follow-ups → Disparar, importe um CSV (nome, telefone, opt_in e as colunas que quiser, como cidade ou nome_da_loja) ou use os leads que já existem.', 'In Follow-ups → Send, import a CSV (name, phone, opt_in and any extra columns, such as city or store name) or use your existing leads.'),
+            t('Em Follow-ups → Disparar, importe uma planilha (Excel, LibreOffice ou CSV) com nome, telefone, opt_in e as colunas que quiser, como cidade ou nome_da_loja, ou use os leads que já existem.', 'In Follow-ups → Send, import a spreadsheet (Excel, LibreOffice or CSV) with name, phone, opt_in and any extra columns, such as city or store name, or use your existing leads.'),
             t('Selecione os contatos, ou todos, e clique em Disparar.', 'Select contacts, or all of them, and click Send.'),
             t('Escolha o template e preencha as variáveis. Para personalizar por contato, toque num campo: {{primeiro_nome}}, {{cidade}}… Com padrão para quem não tem o dado: {{primeiro_nome|tudo bem}}. Em Templates → Disparar, o envio vai para toda a base com opt-in.', 'Pick the template and fill in the variables. To personalize per contact, tap a field: {{primeiro_nome}}, {{cidade}}… With a default for contacts missing the data: {{primeiro_nome|tudo bem}}. In Templates → Broadcast, it goes to your whole opted-in base.'),
             t('O disparo roda em segundo plano: acompanhe o progresso e use Parar disparo se precisar.', 'The broadcast runs in the background: follow the progress and use Stop broadcast if needed.'),
@@ -236,7 +236,8 @@ function groups(t: T, callingOn: boolean, superAdmin: boolean): Group[] {
           ],
           rules: [
             t('Só contatos com opt-in aparecem na lista, e quem fez opt-out nunca recebe.', 'Only opted-in contacts appear in the list, and anyone who opted out never receives it.'),
-            t('Telefones do CSV são padronizados para 55DDDNÚMERO. Duplicados e inválidos são ignorados.', 'CSV phones are normalized to country code + area code + number. Duplicates and invalid ones are skipped.'),
+            t('A planilha pode ser .xlsx, .xlsm, .xls, .ods, .xml ou .csv, com até 10 MB e 50.000 linhas. O cabeçalho pode ficar abaixo de linhas de título, e vale a primeira aba que tiver uma coluna de telefone (telefone, celular ou whatsapp). Só os valores são lidos: macros não são executadas.', 'The spreadsheet can be .xlsx, .xlsm, .xls, .ods, .xml or .csv, up to 10 MB and 50,000 rows. The header can sit below title rows, and the first sheet with a phone column (telefone, celular or whatsapp) is used. Only values are read: macros are never run.'),
+            t('Telefones da planilha são padronizados para 55DDDNÚMERO. Duplicados e inválidos são ignorados.', 'Spreadsheet phones are normalized to country code + area code + number. Duplicates and invalid ones are skipped.'),
             t('Contato sem o campo usado na variável (e sem padrão) é pulado, para a mensagem nunca sair com {{campo}} vazio.', 'A contact missing a field used in a variable (with no default) is skipped, so the message never goes out with an empty {{field}}.'),
           ],
         },

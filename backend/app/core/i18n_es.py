@@ -467,4 +467,22 @@ ES: dict[str, str] = {
         "por la API en ese modo. Las llamadas siguen por el celular.",
     "Apenas admins podem fazer isso.":
         "Solo los administradores pueden hacer esto.",
+    "A planilha é grande demais (limite de 10 MB). Divida em arquivos menores.":
+        "La hoja de cálculo es demasiado grande (límite de 10 MB). Divídela en archivos más pequeños.",
+    "Não consegui abrir a planilha. Confira se o arquivo não está corrompido nem protegido por "
+    "senha (salve uma cópia sem senha e tente de novo).":
+        "No pude abrir la hoja de cálculo. Revisa que el archivo no esté dañado ni protegido con "
+        "contraseña (guarda una copia sin contraseña e inténtalo de nuevo).",
+    "O formato .xlsb não é aceito. No Excel, use Salvar como e escolha Pasta de Trabalho do Excel (.xlsx).":
+        "El formato .xlsb no se acepta. En Excel, usa Guardar como y elige Libro de Excel (.xlsx).",
+    "Esse XML não é uma planilha do Excel. Salve a planilha como .xlsx ou .csv.":
+        "Ese XML no es una hoja de cálculo de Excel. Guarda la hoja como .xlsx o .csv.",
+    "A planilha tem mais de 50.000 linhas. Divida em arquivos menores.":
+        "La hoja de cálculo tiene más de 50.000 filas. Divídela en archivos más pequeños.",
+    "A planilha está vazia.":
+        "La hoja de cálculo está vacía.",
+    "Não encontrei uma coluna de telefone na planilha. Use um cabeçalho como 'telefone', 'celular' "
+    "ou 'whatsapp'. Colunas encontradas: {0}.":
+        "No encontré una columna de teléfono en la hoja de cálculo. Usa un encabezado como 'telefone', "
+        "'celular' o 'whatsapp'. Columnas encontradas: {0}.",
 }

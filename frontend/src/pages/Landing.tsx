@@ -368,7 +368,7 @@ export default function Landing() {
             </p>
             <ul className="mt-7 space-y-3.5">
               {[
-                { icon: Filter, text: t('Importe sua lista por CSV e escolha quem recebe', 'Import your list via CSV and choose who receives it') },
+                { icon: Filter, text: t('Importe sua lista (Excel ou CSV) e escolha quem recebe', 'Import your list (Excel or CSV) and choose who receives it') },
                 { icon: UserCheck, text: t('Opt-in registrado e opt-out automático (SAIR/STOP)', 'Recorded opt-in and automatic opt-out (STOP)') },
                 { icon: Repeat, text: t('Follow-up automático para quem não respondeu, no horário que você escolher', "Automatic follow-up for those who didn't reply, at the hours you choose") },
                 { icon: MessageCircle, text: t('Respostas caem na caixa de entrada da equipe', "Replies land in the team's inbox") },

@@ -1,3 +1,4 @@
+import asyncio
 import csv
 import io
 import json
@@ -14,7 +15,7 @@ from app.core.database import get_db
 from app.core.security import get_current_user
 from app.core.phone import normalize_phone, format_phone_display
 from app.core.i18n import t
-from app.services import messaging_policy, lead_vars
+from app.services import messaging_policy, lead_vars, spreadsheet
 from app.models.user import User
 from app.models.lead import Lead, LeadSource, LeadStatus
 from app.models.automation import Customer, Sale
@@ -43,31 +44,30 @@ _TRUTHY = {"1", "true", "sim", "yes", "s", "y", "x"}
 
 
 @router.post("/import")
-async def import_leads_csv(
+async def import_leads(
     file: UploadFile = File(...),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Importa leads em massa de um CSV com colunas de nome e telefone.
+    Importa leads em massa de uma planilha com colunas de nome e telefone: Excel (.xlsx, .xlsm,
+    .xls), LibreOffice (.ods), XML do Excel, tabela HTML salva como .xls, CSV ou TSV. O formato é
+    descoberto pelo conteúdo; o cabeçalho pode estar abaixo de linhas de título e a aba certa é a
+    primeira que tiver uma coluna de telefone (ver services/spreadsheet.py).
     Telefones são padronizados para 55DDDNUMERO; duplicados/ inválidos são pulados.
     Coluna opcional `opt_in` (sim/yes/1) registra o consentimento para WhatsApp.
     As demais colunas (cidade, nome da loja...) viram campos do lead, usáveis
     como variáveis no disparo: {{cidade}}, {{nome_da_loja}}.
     """
     if current_user.role != "admin":
-        raise HTTPException(403, "Apenas admins podem importar leads.")
+        raise HTTPException(403, t("Apenas admins podem importar leads.", "Only admins can import leads."))
 
-    content = await file.read()
+    content = await file.read(spreadsheet.MAX_BYTES + 1)
     try:
-        text = content.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        text = content.decode("latin-1")
-
-    # Detecta o delimitador (vírgula ou ponto-e-vírgula)
-    sample = text[:2000]
-    delimiter = ";" if sample.count(";") > sample.count(",") else ","
-    reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
+        # A leitura é síncrona e pode demorar em planilha grande: fora do laço de eventos da API
+        table = await asyncio.to_thread(spreadsheet.read_table, content, _PHONE_COLS)
+    except spreadsheet.SpreadsheetError as exc:
+        raise HTTPException(400, str(exc))
 
     def find_col(fieldnames, options: set[str]) -> str | None:
         for f in fieldnames or []:
@@ -75,21 +75,16 @@ async def import_leads_csv(
                 return f
         return None
 
-    name_col = find_col(reader.fieldnames, _NAME_COLS)
-    phone_col = find_col(reader.fieldnames, _PHONE_COLS)
-    optin_col = find_col(reader.fieldnames, _OPTIN_COLS)
-    email_col = find_col(reader.fieldnames, _EMAIL_COLS)
+    name_col = find_col(table.fieldnames, _NAME_COLS)
+    phone_col = find_col(table.fieldnames, _PHONE_COLS)
+    optin_col = find_col(table.fieldnames, _OPTIN_COLS)
+    email_col = find_col(table.fieldnames, _EMAIL_COLS)
     known = {name_col, phone_col, optin_col, email_col}
     extra_cols = {
-        f: lead_vars.field_key(f) for f in reader.fieldnames or []
+        f: lead_vars.field_key(f) for f in table.fieldnames
         if f and f not in known and lead_vars.field_key(f)
     }
     now = datetime.now(timezone.utc)
-    if not phone_col:
-        raise HTTPException(
-            400,
-            "O CSV precisa de uma coluna de telefone (ex.: cabeçalho 'nome,telefone').",
-        )
 
     # Telefones já existentes (para não duplicar)
     existing = await db.execute(
@@ -100,7 +95,7 @@ async def import_leads_csv(
     seen = {row[0] for row in existing.all()}
 
     created = skipped = invalid = 0
-    for row in reader:
+    for row in table.rows:
         phone = normalize_phone((row.get(phone_col) or "").strip())
         if not phone:
             invalid += 1
@@ -130,9 +125,10 @@ async def import_leads_csv(
         created += 1
 
     await db.flush()
-    logger.info("Import CSV: tenant=%s created=%d skipped=%d invalid=%d",
-                current_user.tenant_id, created, skipped, invalid)
-    return {"created": created, "skipped": skipped, "invalid": invalid}
+    logger.info("Importação de planilha: tenant=%s linhas=%d created=%d skipped=%d invalid=%d",
+                current_user.tenant_id, len(table.rows), created, skipped, invalid)
+    return {"created": created, "skipped": skipped, "invalid": invalid,
+            "total": len(table.rows), "sheet": table.sheet}
 
 
 @router.post("", response_model=LeadResponse, status_code=201)

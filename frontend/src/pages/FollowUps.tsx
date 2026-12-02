@@ -138,10 +138,10 @@ export default function FollowUps() {
       setImportMsg(t(
         `Importados: ${data.created} · já existiam: ${data.skipped} · inválidos: ${data.invalid}`,
         `Imported: ${data.created} · already existed: ${data.skipped} · invalid: ${data.invalid}`,
-      ))
+      ) + (data.sheet ? ` · ${t('aba', 'sheet')}: ${data.sheet}` : ''))
       await loadLeads()
     } catch (err: any) {
-      setImportMsg(apiError(err, t('Erro ao importar CSV.', 'Failed to import CSV.')))
+      setImportMsg(apiError(err, t('Erro ao importar a planilha.', 'Failed to import the spreadsheet.')))
     } finally {
       setImporting(false)
       if (fileRef.current) fileRef.current.value = ''
@@ -264,16 +264,16 @@ export default function FollowUps() {
         <>
           <div className="flex items-center justify-between mb-3 gap-2 flex-wrap">
             <div className="flex items-center gap-2">
-              <input ref={fileRef} type="file" accept=".csv" onChange={handleImport} className="hidden" />
+              <input ref={fileRef} type="file" accept=".xlsx,.xlsm,.xls,.ods,.xml,.csv,.tsv,.txt" onChange={handleImport} className="hidden" />
               <button
                 onClick={() => fileRef.current?.click()}
                 disabled={importing}
                 className="flex items-center gap-2 px-3 py-2 border border-white/[0.08] text-ink-2 hover:text-white text-sm font-medium rounded-lg transition-colors disabled:opacity-50"
               >
                 <Upload size={14} />
-                {importing ? t('Importando…', 'Importing…') : t('Importar CSV', 'Import CSV')}
+                {importing ? t('Importando…', 'Importing…') : t('Importar planilha', 'Import spreadsheet')}
               </button>
-              <span className="text-[11px] text-ink-4">{t('colunas: nome, telefone, opt_in (sim/não)', 'columns: name, phone, opt_in (yes/no)')}</span>
+              <span className="text-[11px] text-ink-4">{t('Excel, LibreOffice ou CSV · colunas: nome, telefone, opt_in (sim/não)', 'Excel, LibreOffice or CSV · columns: name, phone, opt_in (yes/no)')}</span>
             </div>
             <button
               onClick={openDispatch}
@@ -304,7 +304,7 @@ export default function FollowUps() {
                 <Users size={22} className="text-indigo-400" />
               </div>
               <p className="text-ink text-sm font-medium mb-1">{t('Nenhum contato com opt-in', 'No opted-in contacts')}</p>
-              <p className="text-ink-4 text-xs">{t('Importe um CSV (nome, telefone, opt_in) ou registre o opt-in na página Leads.', 'Import a CSV (name, phone, opt_in) or record opt-in on the Leads page.')}</p>
+              <p className="text-ink-4 text-xs">{t('Importe uma planilha (nome, telefone, opt_in) ou registre o opt-in na página Leads.', 'Import a spreadsheet (name, phone, opt_in) or record opt-in on the Leads page.')}</p>
             </div>
           ) : (
             <div className="bg-card rounded-xl border border-white/[0.06] overflow-hidden">
