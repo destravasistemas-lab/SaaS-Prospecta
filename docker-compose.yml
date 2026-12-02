@@ -56,6 +56,8 @@ services:
       REDIS_URL: redis://redis:6379/0
       PYTHONUNBUFFERED: "1"
       PYTHONDONTWRITEBYTECODE: "1"
+      # Agendador, disparos e sync de anúncios rodam dentro do processo: cada worker é
+      # uma cópia dos laços. Produção roda 1 worker; use UVICORN_WORKERS=1 ao testá-los.
       UVICORN_WORKERS: ${UVICORN_WORKERS:-4}
     ports:
       - "${BACKEND_PORT:-8001}:8000"
