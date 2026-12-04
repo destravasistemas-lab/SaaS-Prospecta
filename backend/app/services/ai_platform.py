@@ -21,7 +21,7 @@ import random
 import time
 from dataclasses import dataclass
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -139,7 +139,10 @@ class Allowance:
 
 
 async def allowance(db: AsyncSession, account_id: str) -> Allowance:
-    """Franquia da IA do Prospecta, somando a agência e as empresas-filhas.
+    """Franquia da IA do Prospecta, somando a agência e as empresas-filhas sem plano próprio.
+
+    Subconta com plano próprio (paga pela agência) tem a própria franquia e fica de fora da soma
+    da agência: o uso dela já é descontado do plano dela, e contar de novo drenaria a da agência.
 
     A IA do Prospecta custa dinheiro de verdade, então vale mesmo com a cobrança
     desligada: no teste a franquia é limitada a AI_TRIAL_CONVERSATIONS e, sem
@@ -151,7 +154,10 @@ async def allowance(db: AsyncSession, account_id: str) -> Allowance:
     if acc is None:
         return Allowance(settings.ai_default_token_limit, 0, 0, None)
     group = [acc.id] + list((await db.execute(
-        select(Account.id).where(Account.parent_account_id == acc.id)
+        select(Account.id).where(
+            Account.parent_account_id == acc.id,
+            or_(Account.billing_plan.is_(None), Account.billing_plan == ""),  # mesma regra de billing_account()
+        )
     )).scalars().all())
     used = (await db.execute(
         select(func.coalesce(func.sum(AIConfig.platform_tokens_month), 0)).where(
