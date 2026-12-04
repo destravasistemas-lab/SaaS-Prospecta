@@ -27,6 +27,8 @@ interface Client {
   sub_plan_name?: string | null
   billing_status?: string | null
   paid_until?: string | null
+  whatsapp_number?: string | null
+  whatsapp_status?: string | null
 }
 
 interface SubPlansInfo {
@@ -500,6 +502,17 @@ export default function Clients() {
                             <MailWarning size={10} /> {t('e-mail pendente', 'email pending')}
                           </span>
                         )
+                      )}
+                      {client.whatsapp_number ? (
+                        <span title={t('Número de WhatsApp desta empresa (cada empresa usa 1)', 'WhatsApp number of this business (each business uses 1)')}
+                          className={`text-[10px] font-medium px-1.5 py-0.5 rounded border ${client.whatsapp_status === 'active' ? 'bg-emerald-900/20 text-emerald-300 border-emerald-500/20' : 'bg-red-900/20 text-red-300 border-red-500/20'}`}>
+                          WhatsApp {client.whatsapp_number}{client.whatsapp_status && client.whatsapp_status !== 'active' && ` · ${client.whatsapp_status === 'expired' ? t('expirado', 'expired') : client.whatsapp_status === 'needs_reauth' ? t('reconectar', 'reconnect') : t('desconectado', 'disconnected')}`}
+                        </span>
+                      ) : (
+                        <span title={t('Use Acessar nesta empresa e conecte o número em Conexões', 'Use Open on this business and connect the number in Connections')}
+                          className="text-[10px] font-medium px-1.5 py-0.5 rounded border bg-white/[0.03] text-ink-5 border-white/[0.08]">
+                          {t('WhatsApp: sem número', 'WhatsApp: no number')}
+                        </span>
                       )}
                       {(client.blocked_modules?.length ?? 0) > 0 && (
                         <span className="text-[10px] font-medium px-1.5 py-0.5 rounded border bg-red-900/20 text-red-400 border-red-500/20">

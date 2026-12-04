@@ -66,6 +66,13 @@ type WaMode = 'app' | 'new'
 
 type T = (pt: string, en: string) => string
 
+/** O que muda ao conectar este número (resposta de /whatsapp/number-check). */
+interface NumberConflicts {
+  own: { phone_number: string | null; status: string; same_number: boolean } | null
+  elsewhere: { company: string | null; same_agency: boolean }[]
+  needs_confirmation: boolean
+}
+
 /** Detalhe específico do provider mostrado no card quando conectado. */
 function connectionDetail(conn: Connection, t: T): string | null {
   switch (conn.provider) {
@@ -334,12 +341,14 @@ export default function ConexaoMeta() {
   const [connecting, setConnecting] = useState<Provider | null>(null)
   const [disconnecting, setDisconnecting] = useState<string | null>(null)
   const [error, setError] = useState('')
-  const [modal, setModal] = useState<{ state: ModalState; provider: Provider | null; username?: string; coexistence?: boolean }>({
+  const [modal, setModal] = useState<{ state: ModalState; provider: Provider | null; username?: string; coexistence?: boolean; notes?: string[] }>({
     state: null,
     provider: null,
   })
   const [waError, setWaError] = useState('')
   const [waChooser, setWaChooser] = useState(false)
+  const [numberWarning, setNumberWarning] = useState<NumberConflicts | null>(null)
+  const [waNotice, setWaNotice] = useState('')
   const [retryingSync, setRetryingSync] = useState(false)
 
   const waCode = useRef<string | null>(null)
@@ -401,30 +410,76 @@ export default function ConexaoMeta() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  async function tryCompleteEmbeddedSignup() {
+  async function tryCompleteEmbeddedSignup(confirmed = false) {
     if (waCompleting.current) return
     const payload = waPayload.current
     if (!waCode.current || !payload?.waba_id || (!payload.phone_number_id && !payload.coexistence)) return
     waCompleting.current = true
+    let waiting = false  // esperando o usuário confirmar: o code da Meta ainda não foi gasto, então não se perde
     try {
-      await api.post('/whatsapp/embedded-signup/complete', {
-        code: waCode.current,
-        waba_id: payload.waba_id,
-        phone_number_id: payload.phone_number_id || null,
-        business_id: payload.business_id,
-        coexistence: !!payload.coexistence,
-      })
+      if (!confirmed && payload.phone_number_id) {
+        try {
+          const { data } = await api.get<NumberConflicts>('/whatsapp/number-check', { params: { phone_number_id: payload.phone_number_id } })
+          if (data.needs_confirmation) {
+            waiting = true
+            setNumberWarning(data)
+            setModal({ state: null, provider: null })
+            return
+          }
+        } catch { /* sem a checagem, o servidor ainda barra a troca e pede a confirmação */ }
+      }
+      const { data } = await api.post<{ replaced_phone: string | null; moved_from: { company: string | null }[] }>(
+        '/whatsapp/embedded-signup/complete', {
+          code: waCode.current,
+          waba_id: payload.waba_id,
+          phone_number_id: payload.phone_number_id || null,
+          business_id: payload.business_id,
+          coexistence: !!payload.coexistence,
+          confirm_replace: confirmed,
+        })
+      const notes: string[] = []
+      if (data.replaced_phone) {
+        notes.push(t(`O número ${data.replaced_phone} deixou de funcionar nesta conta.`, `The number ${data.replaced_phone} stopped working on this account.`))
+      }
+      for (const moved of data.moved_from ?? []) {
+        notes.push(moved.company
+          ? t(`Este número deixou de funcionar em «${moved.company}».`, `This number stopped working on "${moved.company}".`)
+          : t('Este número deixou de funcionar em outra empresa que o usava.', 'This number stopped working on another company that used it.'))
+      }
       setConnecting(null)
-      setModal({ state: 'success', provider: 'whatsapp', coexistence: !!payload.coexistence })
+      setModal({ state: 'success', provider: 'whatsapp', coexistence: !!payload.coexistence, notes })
       loadConnections()
     } catch (err: any) {
+      const detail = err?.response?.data?.detail
+      if (err?.response?.status === 409 && detail?.code === 'confirm_replace' && detail.conflicts) {
+        waiting = true
+        setNumberWarning(detail.conflicts)
+        setModal({ state: null, provider: null })
+        return
+      }
       setWaError(apiError(err, t('Erro ao finalizar a conexão do WhatsApp.', 'Failed to complete the WhatsApp connection.')))
       setModal({ state: null, provider: null })
     } finally {
-      waCode.current = null
-      waPayload.current = null
+      if (!waiting) {
+        waCode.current = null
+        waPayload.current = null
+      }
       waCompleting.current = false
     }
+  }
+
+  function confirmNumberWarning() {
+    setNumberWarning(null)
+    setModal({ state: 'waiting', provider: 'whatsapp' })
+    tryCompleteEmbeddedSignup(true)
+  }
+
+  function cancelNumberWarning() {
+    waCode.current = null
+    waPayload.current = null
+    setNumberWarning(null)
+    setConnecting(null)
+    setWaNotice(t('Conexão cancelada: nada foi alterado.', 'Connection canceled: nothing was changed.'))
   }
 
   interface EmbeddedSignupConfig {
@@ -440,6 +495,7 @@ export default function ConexaoMeta() {
     setWaChooser(false)
     setError('')
     setWaError('')
+    setWaNotice('')
     setConnecting('whatsapp')
     try {
       const { data } = await api.get<EmbeddedSignupConfig>('/whatsapp/embedded-signup/config')
@@ -673,6 +729,11 @@ export default function ConexaoMeta() {
           {waError}
         </div>
       )}
+      {waNotice && (
+        <div className="mb-4 bg-indigo-900/20 border border-indigo-500/20 text-indigo-200 text-sm rounded-lg px-4 py-3">
+          {waNotice}
+        </div>
+      )}
 
       {loading ? (
         <div className="text-ink-4 text-sm">{t('Carregando conexões...', 'Loading connections...')}</div>
@@ -750,6 +811,14 @@ export default function ConexaoMeta() {
               {key === 'whatsapp' && isConnected && conn.coexistence && (
                 <CoexistenceStatus conn={conn} onRetry={retrySync} retrying={retryingSync} />
               )}
+              {key === 'whatsapp' && isConnected && (
+                <p className="mt-3 text-[11px] text-ink-5">
+                  {t(
+                    'Cada conta usa 1 número de WhatsApp. Para ter outro número, mesmo da mesma BM da Meta, conecte-o em outra subconta: a agência entra nela em Empresas clientes → Acessar e conecta aqui, em Conexões.',
+                    'Each account uses 1 WhatsApp number. To have another number, even from the same Meta BM, connect it on another sub-account: the agency opens it in Client businesses → Open and connects it here, in Connections.',
+                  )}
+                </p>
+              )}
               {key === 'whatsapp' && <BusinessVerificationNotice />}
               {key === 'whatsapp' && isConnected && !conn.coexistence && <CallingSettingsPanel />}
               </div>
@@ -795,6 +864,43 @@ export default function ConexaoMeta() {
       )}
 
       {waChooser && <WhatsAppModeDialog onPick={handleConnectWhatsApp} onClose={() => setWaChooser(false)} />}
+
+      {numberWarning && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center max-lg:[align-items:safe_center] max-lg:overflow-y-auto max-lg:py-4 bg-black/60 backdrop-blur-sm px-4">
+          <div role="alertdialog" aria-labelledby="number-warning-title" className="bg-card border border-amber-500/30 rounded-2xl w-full max-w-md p-6 space-y-4">
+            <h3 id="number-warning-title" className="text-ink font-semibold text-base">
+              {t('Confirme antes de conectar este número', 'Confirm before connecting this number')}
+            </h3>
+            <div className="space-y-2 text-sm text-ink-3">
+              {numberWarning.own && numberWarning.own.status === 'active' && !numberWarning.own.same_number && (
+                <p>{t(
+                  `Esta conta já usa o número ${numberWarning.own.phone_number ?? ''}. Ele vai deixar de funcionar aqui e será trocado por este.`,
+                  `This account already uses the number ${numberWarning.own.phone_number ?? ''}. It will stop working here and be replaced by this one.`,
+                )}</p>
+              )}
+              {numberWarning.elsewhere.map((other, i) => (
+                <p key={i}>{other.company
+                  ? t(`Este número está conectado em «${other.company}», da mesma agência. Ele vai deixar de funcionar lá e passar a funcionar aqui.`,
+                      `This number is connected on "${other.company}", from the same agency. It will stop working there and start working here.`)
+                  : t('Este número está conectado em outra empresa do Prospecta. Ele vai deixar de funcionar lá e passar a funcionar aqui.',
+                      'This number is connected on another Prospecta company. It will stop working there and start working here.')}</p>
+              ))}
+              <p className="text-xs text-ink-4">
+                {t('Cada conta usa 1 número. Se queria um número para cada empresa, cancele, escolha o número certo na janela da Meta ou conecte-o na subconta dele.',
+                   'Each account uses 1 number. If you wanted one number per company, cancel, pick the right number in Meta\'s window or connect it on its own sub-account.')}
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button autoFocus onClick={cancelNumberWarning} className="flex-1 py-2.5 border border-white/[0.08] text-ink-2 hover:text-white text-sm rounded-lg">
+                {t('Cancelar', 'Cancel')}
+              </button>
+              <button onClick={confirmNumberWarning} className="flex-1 py-2.5 bg-amber-600 hover:bg-amber-500 text-white text-sm font-semibold rounded-lg">
+                {t('Conectar mesmo assim', 'Connect anyway')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal de conexão OAuth / Embedded Signup */}
       {modal.state !== null && modal.provider && (() => {
@@ -867,6 +973,9 @@ export default function ConexaoMeta() {
                           ? t('Sua conta de anúncios está pronta para criar e acompanhar campanhas.', 'Your ad account is ready to create and track campaigns.')
                           : t('Sua conta está pronta para Direct, comentários e publicações.', 'Your account is ready for Direct messages, comments and posts.')}
                     </p>
+                    {modal.notes?.map((note, i) => (
+                      <p key={i} className="text-amber-300 text-xs mb-3 -mt-3">{note}</p>
+                    ))}
                     <button
                       onClick={closeModal}
                       className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-sm font-semibold transition-colors"

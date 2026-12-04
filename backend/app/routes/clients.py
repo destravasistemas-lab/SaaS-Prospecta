@@ -15,6 +15,7 @@ from app.models.user import User
 from app.models.subscription import Subscription, SubscriptionStatus, SubscriptionPlan
 from app.models.client_assignment import ClientAssignment
 from app.models.billing import Plan, SubAccountOrder
+from app.models.meta_connection import MetaConnection, PROVIDER_WHATSAPP
 from app.services import billing, sub_accounts
 
 logger = logging.getLogger(__name__)
@@ -53,6 +54,9 @@ class ClientOut(BaseModel):
     sub_plan_name: str | None = None
     billing_status: str | None = None
     paid_until: datetime | None = None
+    # Número de WhatsApp que a subconta usa (cada conta usa 1) e se a conexão está valendo
+    whatsapp_number: str | None = None
+    whatsapp_status: str | None = None
 
     class Config:
         from_attributes = True
@@ -396,6 +400,14 @@ async def list_clients(
     result = await db.execute(q)
     accounts = result.scalars().all()
     plan_names = dict((await db.execute(select(Plan.code, Plan.name))).all())
+    wpp = {
+        c.account_id: c for c in (await db.execute(
+            select(MetaConnection).where(
+                MetaConnection.provider == PROVIDER_WHATSAPP,
+                MetaConnection.account_id.in_([a.id for a in accounts]),
+            )
+        )).scalars().all()
+    } if accounts else {}
 
     clients_out = []
     for acc in accounts:
@@ -424,6 +436,8 @@ async def list_clients(
                 sub_plan_name=plan_names.get(acc.billing_plan) if acc.billing_plan else None,
                 billing_status=billing.compute_access(acc).status if acc.billing_plan else None,
                 paid_until=acc.paid_until,
+                whatsapp_number=wpp[acc.id].phone_number if acc.id in wpp else None,
+                whatsapp_status=wpp[acc.id].status if acc.id in wpp else None,
             )
         )
 

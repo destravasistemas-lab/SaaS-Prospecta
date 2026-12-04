@@ -62,6 +62,12 @@ class WppCredentialsOut(BaseModel):
     updated_at: datetime
 
 
+class EmbeddedSignupResult(WppCredentialsOut):
+    # O que mudou ao conectar: número que esta conta tinha e empresas que perderam o número (None = não é da mesma agência)
+    replaced_phone: str | None = None
+    moved_from: list[dict] = Field(default_factory=list)
+
+
 class WppCredentialsStatus(BaseModel):
     connected: bool
     credentials: WppCredentialsOut | None = None
@@ -81,6 +87,11 @@ class EmbeddedSignupCompleteRequest(BaseModel):
         default=False,
         description="Número que continua no app WhatsApp Business do celular "
                     "(evento FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING).",
+    )
+    confirm_replace: bool = Field(
+        default=False,
+        description="O usuário viu o aviso e confirmou trocar o número desta conta "
+                    "ou tirar o número de outra empresa.",
     )
 
 
@@ -189,7 +200,63 @@ async def embedded_signup_config(
     }
 
 
-@router.post("/embedded-signup/complete", response_model=WppCredentialsOut, status_code=201)
+async def _agency_family(db: AsyncSession, account_id: str) -> set[str]:
+    """A conta e as que a mesma agência gerencia: a agência-mãe, as irmãs e as filhas."""
+    acc = await db.get(Account, account_id)
+    if acc is None:
+        return {account_id}
+    root = acc.parent_account_id or acc.id
+    children = (await db.execute(select(Account.id).where(Account.parent_account_id == root))).scalars().all()
+    return {account_id, root, *children}
+
+
+async def _number_conflicts(db: AsyncSession, tenant_id: str, phone_number_id: str) -> dict:
+    """
+    O que acontece se este número for conectado nesta conta:
+    - own: o número que a conta já tem (ele deixa de valer se for outro e estiver ativo);
+    - elsewhere: empresas onde ele está ativo agora (perdem o número). O nome só aparece se for da
+      mesma agência: o nome de uma empresa de outro cliente não é de quem pergunta.
+    """
+    own = (await db.execute(
+        select(MetaConnection).where(
+            MetaConnection.account_id == tenant_id, MetaConnection.provider == PROVIDER_WHATSAPP,
+        )
+    )).scalar_one_or_none()
+    own_info = None
+    if own and own.phone_number_id:
+        own_info = {"phone_number": own.phone_number, "status": own.status,
+                    "same_number": own.phone_number_id == phone_number_id}
+
+    rows = (await db.execute(
+        select(MetaConnection.account_id, Account.brand_name)
+        .join(Account, Account.id == MetaConnection.account_id)
+        .where(
+            MetaConnection.provider == PROVIDER_WHATSAPP,
+            MetaConnection.phone_number_id == phone_number_id,
+            MetaConnection.account_id != tenant_id,
+            MetaConnection.status == STATUS_ACTIVE,
+        )
+    )).all()
+    family = await _agency_family(db, tenant_id) if rows else set()
+    elsewhere = [{"company": name if acc_id in family else None, "same_agency": acc_id in family}
+                 for acc_id, name in rows]
+    replaces_own = bool(own_info and own_info["status"] == STATUS_ACTIVE and not own_info["same_number"])
+    return {"own": own_info, "elsewhere": elsewhere, "needs_confirmation": replaces_own or bool(elsewhere)}
+
+
+@router.get("/number-check")
+async def number_check(
+    phone_number_id: str = Query(..., min_length=1, max_length=100),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Antes de concluir a conexão: este número vai trocar o da conta ou tirar o de outra empresa?"""
+    if current_user.role != "admin":
+        raise HTTPException(403, t("Apenas admins podem conectar o WhatsApp.", "Only admins can connect WhatsApp."))
+    return await _number_conflicts(db, current_user.tenant_id, phone_number_id)
+
+
+@router.post("/embedded-signup/complete", response_model=EmbeddedSignupResult, status_code=201)
 async def embedded_signup_complete(
     body: EmbeddedSignupCompleteRequest,
     current_user: User = Depends(get_current_user),
@@ -201,6 +268,21 @@ async def embedded_signup_complete(
     """
     if current_user.role != "admin":
         raise HTTPException(403, "Apenas admins podem conectar o WhatsApp.")
+
+    # Trava de segurança: o aviso vem antes (number-check), mas sem a confirmação nada é trocado.
+    # Fica antes de gastar o code, que só vale uma vez. Sem o número no pedido (coexistência) não dá
+    # para avisar antes: a resposta traz o que mudou.
+    if body.phone_number_id and not body.confirm_replace:
+        early = await _number_conflicts(db, current_user.tenant_id, body.phone_number_id)
+        if early["needs_confirmation"]:
+            raise HTTPException(409, detail={
+                "code": "confirm_replace",
+                "message": t(
+                    "Este número vai substituir o que a conta já usa ou sair de outra empresa. Confirme para continuar.",
+                    "This number will replace the one the account uses or leave another company. Confirm to continue.",
+                ),
+                "conflicts": early,
+            })
 
     try:
         token_data = await exchange_code_for_token(body.code)
@@ -238,6 +320,7 @@ async def embedded_signup_complete(
     info = await whatsapp_service.get_phone_number_info(token, phone_number_id)
     display_number = info.get("display_phone_number") or phone_number_id
 
+    conflicts = await _number_conflicts(db, current_user.tenant_id, phone_number_id)  # antes de trocar
     await _release_number_elsewhere(current_user.tenant_id, phone_number_id, db)
     result = await db.execute(
         select(MetaConnection).where(
@@ -285,7 +368,8 @@ async def embedded_signup_complete(
         await coexistence.start_sync(conn, token)
         await db.flush()
 
-    return WppCredentialsOut(
+    own = conflicts["own"]
+    return EmbeddedSignupResult(
         id=conn.id,
         tenant_id=conn.account_id,
         phone_number_id=conn.phone_number_id,
@@ -293,6 +377,8 @@ async def embedded_signup_complete(
         waba_id=conn.waba_id,
         status=conn.status,
         updated_at=conn.updated_at,
+        replaced_phone=own["phone_number"] if own and own["status"] == STATUS_ACTIVE and not own["same_number"] else None,
+        moved_from=[{"company": e["company"]} for e in conflicts["elsewhere"]],
     )
 
 

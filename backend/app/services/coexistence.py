@@ -530,6 +530,12 @@ async def handle_account_update(entry_id: str, value: dict, db: AsyncSession) ->
             MetaConnection.status == STATUS_ACTIVE,
         )
     )).scalars().all()
+    if event == "ACCOUNT_OFFBOARDED" and len(conns) > 1:
+        # O aviso diz que um número saiu do app, mas não qual. Vários números (de empresas diferentes)
+        # dividem este WABA: revogar todos tiraria o número de quem continua conectado.
+        logger.warning("Meta avisou ACCOUNT_OFFBOARDED no WABA %s com %d números ativos: nada revogado",
+                       waba_id, len(conns))
+        return
     info = value.get("disconnection_info") or {}
     for conn in conns:
         conn.status = STATUS_REVOKED

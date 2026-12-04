@@ -467,6 +467,8 @@ ES: dict[str, str] = {
         "por la API en ese modo. Las llamadas siguen por el celular.",
     "Apenas admins podem fazer isso.":
         "Solo los administradores pueden hacer esto.",
+    "Este número vai substituir o que a conta já usa ou sair de outra empresa. Confirme para continuar.":
+        "Este número reemplazará al que la cuenta ya usa o saldrá de otra empresa. Confirma para continuar.",
     "A planilha é grande demais (limite de 10 MB). Divida em arquivos menores.":
         "La hoja de cálculo es demasiado grande (límite de 10 MB). Divídela en archivos más pequeños.",
     "Não consegui abrir a planilha. Confira se o arquivo não está corrompido nem protegido por "
