@@ -10,10 +10,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 
-from sqlalchemy import text
 
 from app.core.config import settings
 from app.core.database import engine, Base, async_session
+from app.core.migrations import run_migrations
 from app.core.i18n import parse_lang, set_lang, reset_lang, translate_detail, t
 from app.core.ws_manager import ws_manager
 from app.routes import auth, webhook, dashboard, leads, accounts, automations, privacy, instagram, instagram_api
@@ -231,8 +231,7 @@ _MIGRATIONS = [
 async def lifespan(app: FastAPI):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-        for sql in _MIGRATIONS:
-            await conn.execute(text(sql))
+    await run_migrations(engine, _MIGRATIONS)
     async with async_session() as db:
         from app.services.billing import seed_plans
         await seed_plans(db)
