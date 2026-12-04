@@ -39,6 +39,12 @@ jobs:
         working-directory: backend
         run: python -c "import app.main; print('Backend OK')"
 
+      # Importar não basta: um pacote incompatível só aparece quando uma requisição passa pela pilha
+      # (em 04/12/2026 isso derrubou o deploy e o import continuava passando).
+      - name: Run tests
+        working-directory: backend
+        run: pytest -q -p no:warnings
+
   frontend:
     name: Frontend - Lint & Build
     runs-on: ubuntu-latest

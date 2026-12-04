@@ -60,6 +60,19 @@ em `pages/ConexaoMeta.tsx`), e valem as regras da Cloud API:
 4. **Toda mudança passa por** `pytest`, `tsc -b` e `vite build` antes de ser entregue.
 5. **Segredo nunca entra no repositório.** As chaves ficam no Render.
 
+### Dependências (Python)
+
+`backend/requirements.txt` é uma **lista travada**: versão exata de todo pacote, inclusive os que os
+outros trazem junto. O Render, o Docker e o CI instalam dela. **Não edite à mão** e não troque por
+faixas de versão: com faixas, cada deploy instala o que há de mais novo naquele minuto, e em 04/12/2026
+o `opentelemetry-api 1.46.0` quebrou o FastAPI (toda requisição dava erro 500 e o deploy estourou o tempo).
+
+- Para adicionar ou subir um pacote: edite `backend/requirements.in` (faixas) e gere a lista de novo:
+  `uv pip compile requirements.in --universal --python-version 3.11 --no-header -o requirements.txt`
+  (use `--exclude-newer <data>` para ignorar lançamentos recentes).
+- Rode a bateria **no Python 3.11** (é o do Render) antes de enviar, não só no Python do seu computador.
+- Para ver o que um deploy fez, olhe o resultado dele no GitHub (`/deployments`); `/health` ok não prova nada.
+
 ### Schema do banco
 
 Não use Alembic para mudanças novas: as migrações em `backend/alembic/` estão paradas.
