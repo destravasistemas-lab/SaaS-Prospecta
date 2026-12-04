@@ -1,0 +1,20 @@
+[
+  {
+    "question": "quanto custa o plano profissional?",
+    "expect": ["Profissional", "297"]
+  },
+  {
+    "question": "e o prazo?",
+    "history": ["quero saber do plano profissional", "ele é bom?"],
+    "last_ai": "O Profissional custa R$ 297 por mês e inclui anúncios.",
+    "expect_any": ["prazo de implantação", "dias úteis"]
+  },
+  {
+    "question": "como instalo o modelo XJ-900?",
+    "expect": ["XJ-900"]
+  },
+  {
+    "question": "vocês aceitam pix?",
+    "expect_any": ["Pix", "formas de pagamento"]
+  }
+]

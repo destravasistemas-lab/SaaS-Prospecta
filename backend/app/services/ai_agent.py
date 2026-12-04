@@ -419,12 +419,23 @@ async def _load_history(db: AsyncSession, conversation_id: str) -> dict:
 async def _build_contents(db: AsyncSession, cfg: AIConfig, api_key: str, history: dict) -> list[dict]:
     """Monta os contents: [chunks RAG] + [histórico] com ênfase na última pergunta."""
     question = "\n".join(history["pending"])
+    pending_set = set(history["pending"])
+
+    # A busca usa o contexto da conversa: "e o prazo?" sozinha não diz o assunto
+    turns = history["turns"]
+    earlier = [m.text for m in turns if m.direction == "inbound" and m.text and m.text not in pending_set]
+    last_ai = next((m.text for m in reversed(turns) if m.direction == "outbound" and m.text), None)
+    search = rag_service.build_retrieval_query(history["pending"], earlier, last_ai)
 
     chunks: list[str] = []
+    query_emb: list[float] = []
     try:
         await rag_service.refresh_stale(db, cfg.account_id, api_key)
-        query_emb = await gemini_service.embed_query(api_key, question)
-        chunks = await rag_service.retrieve(db, cfg.account_id, query_emb, top_k=cfg.rag_top_k)
+        query_emb = await gemini_service.embed_query(api_key, search)
+    except Exception as exc:  # sem embedding ainda dá para buscar por palavras
+        logger.warning("RAG: embedding da pergunta falhou (%s) — buscando só por palavras", exc)
+    try:
+        chunks = await rag_service.retrieve(db, cfg.account_id, query_emb, top_k=cfg.rag_top_k, query_text=search)
     except Exception as exc:  # RAG indisponível não bloqueia a resposta
         logger.warning("RAG: recuperação falhou (%s) — respondendo sem contexto", exc)
 
@@ -434,7 +445,6 @@ async def _build_contents(db: AsyncSession, cfg: AIConfig, api_key: str, history
         contents.append({"role": "user", "parts": [{"text": f"### Base de conhecimento (use como fonte):\n{kb}"}]})
         contents.append({"role": "model", "parts": [{"text": "Entendido. Vou usar essas informações."}]})
 
-    pending_set = set(history["pending"])
     for m in history["turns"]:
         if m.direction == "inbound" and m.text in pending_set:
             continue  # as pendentes entram concatenadas no fim
