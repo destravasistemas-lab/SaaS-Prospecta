@@ -9,10 +9,22 @@ export default function BillingBanner({ me }: { me: Me | null }) {
   const b = me?.billing
   if (!b || location.pathname.startsWith('/app/planos')) return null
   const date = b.until ? new Date(b.until).toLocaleDateString(locale) : ''
+  const isSub = me?.plan_type === 'dependente'  // subconta: o plano é da agência
 
   let tone: 'amber' | 'red' | null = null
   let text = ''
-  if (b.status === 'trial' && b.days_left !== null && b.days_left <= 3) {
+  if (isSub) {
+    if (b.status === 'past_due') {
+      tone = 'red'
+      text = t(`O pagamento desta empresa está em atraso. Fale com a agência até ${date} para não pausar o acesso.`, `This company's payment is overdue. Talk to your agency by ${date} to keep access.`)
+    } else if (b.status === 'blocked') {
+      tone = 'red'
+      text = t('O acesso desta empresa está pausado. Fale com a agência para regularizar.', "This company's access is paused. Talk to your agency to fix it.")
+    } else if (b.status === 'canceled' && b.days_left !== null && b.days_left <= 5) {
+      tone = 'amber'
+      text = t(`Assinatura cancelada. O acesso vai até ${date}.`, `Subscription canceled. Access lasts until ${date}.`)
+    }
+  } else if (b.status === 'trial' && b.days_left !== null && b.days_left <= 3) {
     tone = 'amber'
     text = b.days_left === 0
       ? t('Seu teste grátis termina hoje. Escolha um plano para não perder o acesso.', 'Your free trial ends today. Pick a plan to keep access.')
@@ -36,9 +48,11 @@ export default function BillingBanner({ me }: { me: Me | null }) {
   return (
     <div className={`border rounded-xl px-4 py-3 mb-5 flex flex-wrap items-center justify-between gap-2 text-sm ${cls}`}>
       <span>{text}</span>
-      <Link to="/app/planos" className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold no-underline">
-        {t('Ver planos', 'See plans')}
-      </Link>
+      {!isSub && (
+        <Link to="/app/planos" className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold no-underline">
+          {t('Ver planos', 'See plans')}
+        </Link>
+      )}
     </div>
   )
 }

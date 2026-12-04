@@ -8,6 +8,7 @@ import api, { apiError } from '../services/api'
 import { useI18n } from '../i18n'
 import AIPackDialog from '../components/AIPackDialog'
 import HelpLink from '../components/HelpLink'
+import { useMe } from '../components/MeContext'
 
 interface AIConfigData {
   enabled: boolean
@@ -51,6 +52,7 @@ interface Usage {
 
 export default function AIConfig() {
   const { t, locale } = useI18n()
+  const isSub = useMe()?.plan_type === 'dependente'
   const statusLabel: Record<string, { label: string; color: string }> = {
     processing: { label: t('Processando…', 'Processing…'), color: 'text-amber-400' },
     ready: { label: t('Pronto', 'Ready'), color: 'text-green-400' },
@@ -315,7 +317,9 @@ export default function AIConfig() {
                 {usage.billing_status === 'blocked' && (
                   <p className="text-[11px] text-red-300 mt-2">
                     {t('O teste ou o pagamento venceu: a IA do Prospecta só usa os pacotes extras.', 'Your trial or payment has expired: Prospecta AI only uses extra packs.')}{' '}
-                    <button onClick={() => navigate('/app/planos')} className="underline">{t('Ver planos', 'See plans')}</button>
+                    {isSub
+                      ? t('Fale com a agência.', 'Talk to your agency.')
+                      : <button onClick={() => navigate('/app/planos')} className="underline">{t('Ver planos', 'See plans')}</button>}
                   </p>
                 )}
               </div>

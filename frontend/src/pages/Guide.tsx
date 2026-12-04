@@ -493,6 +493,7 @@ function groups(t: T, callingOn: boolean, superAdmin: boolean): Group[] {
             t('Ao cancelar, o acesso vai até o fim do período já pago.', 'If you cancel, access lasts until the end of the period you already paid.'),
             t('Os limites do plano (usuários, empresas clientes, módulos e uso da IA) valem enquanto ele estiver ativo.', 'Plan limits (users, client companies, modules and AI usage) apply while it is active.'),
             t('Subcontas de agência têm o plano que a agência pagou para elas. As antigas, sem plano próprio, usam o plano da agência.', "Agency sub-accounts have the plan the agency paid for them. Older ones, without their own plan, use the agency's plan."),
+            t('A subconta não vê preços nem compra plano: ao abrir Planos, aparece só a situação do acesso e o pedido para falar com a agência.', 'A sub-account does not see prices or buy plans: opening Plans shows only the access status and a note to talk to the agency.'),
           ],
         },
         ...(superAdmin ? [{

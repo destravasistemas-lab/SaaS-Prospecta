@@ -112,7 +112,7 @@ export default function Sidebar({ menuOpen, onClose }: { menuOpen: boolean; onCl
         { to: '/app/conexao', label: t('Conexões', 'Connections'), icon: Link2 },
         { to: '/app/equipe', label: t('Equipe', 'Team'), icon: UserCog },
         { to: '/app/configuracoes', label: t('Configurações', 'Settings'), icon: Settings },
-        { to: '/app/planos', label: t('Planos', 'Plans'), icon: CreditCard },
+        ...(me?.plan_type === 'dependente' ? [] : [{ to: '/app/planos', label: t('Planos', 'Plans'), icon: CreditCard }]),
         { to: '/app/guia', label: t('Guia', 'Guide'), icon: BookOpen },
       ],
     },

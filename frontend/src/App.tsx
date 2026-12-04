@@ -1,6 +1,8 @@
 import { lazy, Suspense } from 'react'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import Layout from './components/Layout'
+import { useMe } from './components/MeContext'
+import SubAccountPlanNotice from './components/SubAccountPlanNotice'
 import Landing from './pages/Landing'
 import Login from './pages/Login'
 
@@ -33,6 +35,13 @@ const ForgotPassword = lazy(() => import('./pages/ForgotPassword'))
 const ResetPassword = lazy(() => import('./pages/ResetPassword'))
 const VerifyEmail = lazy(() => import('./pages/VerifyEmail'))
 const OAuthSuccess = lazy(() => import('./pages/OAuthSuccess'))
+
+/** Subconta não vê preços nem compra: o plano e o pagamento são da agência. */
+function PlansRoute() {
+  const me = useMe()
+  if (!me) return null  // espera o usuário carregar para não piscar os preços
+  return me.plan_type === 'dependente' ? <SubAccountPlanNotice /> : <Pricing embedded />
+}
 
 export default function App() {
   return (
@@ -69,7 +78,7 @@ export default function App() {
           <Route path="/app/leads" element={<Leads />} />
           <Route path="/app/configuracoes" element={<Configuracoes />} />
           <Route path="/app/guia" element={<Guide />} />
-          <Route path="/app/planos" element={<Pricing embedded />} />
+          <Route path="/app/planos" element={<PlansRoute />} />
           <Route path="/app/clientes" element={<Clients />} />
           <Route path="/app/super-admin" element={<SuperAdmin />} />
           <Route path="/app/marketing" element={<Marketing />} />
